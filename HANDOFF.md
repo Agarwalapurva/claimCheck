@@ -1,0 +1,362 @@
+# ClaimCheck – Project Handoff
+
+Handoff from a Claude Desktop (Cowork) session to Claude Code in VS Code. Written 6 Nov 2026.
+Read this file fully before changing anything. `CLAUDE.md` holds the short working rules.
+
+---
+
+## 0. Status in one paragraph
+
+ClaimCheck estimates what a health insurance policy will actually pay for an itemised Indian
+hospital bill, item by item, with reasons. Version 1 targets IRDAI's standard **Arogya
+Sanjeevani** policy. Weekends 1–4 of a 13-weekend plan are coded and tested (39 tests pass in
+the cloud copy): synthetic bill generator, PDF/OCR text extraction, PII masking, LLM extraction
+with validation and retries, hybrid matching against IRDAI's 146 non-payable items, matching
+evaluation and tuning, harder bill layouts and scans, and a full-pipeline evaluation script.
+**Not yet done:** run the full-pipeline evaluation on the owner's machine, the payout engine,
+RAG over policy wording, API/DB/Docker/CI, monitoring, UI, deployment.
+
+---
+
+## 1. Who this is for, and why the project exists
+
+- **Owner:** Apurva Agarwal. B.Tech CSE (Big Data Analytics), SRM IST Chennai, 2022–2026.
+  Engineer at Mahindra & Mahindra (automotive HMI, Kanzi + C++) since Sep 2026.
+- **Purpose:** a portfolio project to get shortlisted for **SDE and AI/ML (AI engineer) roles**
+  in Bangalore/Pune, applying from around **April 2027**.
+- **Must be presentable as BOTH an AI project and an SDE project** (resume, README, interviews).
+- **She is learning the stack as we go.** Claude writes the code, but after every part must
+  explain it properly so she can defend every line in interviews (see §10).
+- She wanted a **consumer problem**, separate from her Mahindra work and her published
+  forecasting research.
+- The session's chat user is a friend (Manya) helping her; the project and laptop are Apurva's.
+
+### Why this project (decided after comparing many options)
+
+Rejected: AI codebase assistant (overlaps her Mahindra side work, crowded), finance assistant on
+her research paper (repeats the paper), in-car assistant, rental-agreement analyser, offer-letter
+explainer (kept as **fallback**), research-paper RAG and resume analyser (extremely common).
+Chosen because it is rare in fresher portfolios, has real stakes (money people get back), maps
+to large employers (insurers, banks, health-insurance tech), and covers both AI depth
+(extraction, OCR, hybrid retrieval, RAG, evaluation) and SDE depth (rules engine, background
+jobs, privacy, CI, monitoring).
+
+---
+
+## 2. Requirements and goals
+
+Functional (v1):
+1. Upload an itemised hospital bill (digital PDF, scanned PDF or photo).
+2. Extract every line item (description, category, quantity, rate, amount), header fields and totals.
+3. Mask personal data before any LLM call.
+4. Label each item: `payable`, `non_payable` (with IRDAI list + reason) or `subject_to_limit` (room rent).
+5. Compute an estimated payout: room-rent cap, proportionate deduction, 5% co-payment, sub-limits.
+6. Explain each deduction with a cited clause from the policy wording (RAG with citation enforcement).
+7. Report: estimated payout, item-by-item deductions with reasons, questions to ask the insurer.
+8. "Estimate only, not a claim decision" disclaimer everywhere.
+
+Non-functional (these are the portfolio's selling points):
+- Evaluation-first: synthetic bills with known answers, held-out tuning, per-layout breakdowns.
+- Hybrid retrieval (BM25 + vectors), RRF, reranking, citation enforcement.
+- CI that fails on accuracy/recall/latency regressions.
+- Observability: tracing, p50/p95 latency, tokens and cost per claim.
+- Privacy: mask PII before LLM calls, never store uploaded documents, delete after processing.
+- No LangChain: our own thin LLM layer (interview reason: understanding + control).
+- All policy numbers come from config files, never hard-coded.
+
+---
+
+## 3. Architecture
+
+```
+upload (PDF/photo)
+  -> text_extract.py   PyMuPDF text; Tesseract OCR for pages with <20 chars of text
+  -> pii.py            mask EMAIL, PATIENT_ID (UHID/MRN/IP No), PAN, AADHAAR, PHONE, NAME after labels
+  -> extract.py        LLM -> JSON -> Pydantic `Bill` (validates qty x rate = amount, items sum to gross,
+                       gross - discount = net); on failure send the error back, max 3 attempts
+  -> match.py          per line: room -> subject_to_limit; else hybrid search vs IRDAI list
+                       (BM25 over words + char trigrams + consonant-skeleton trigrams, plus fastembed
+                       embeddings) -> RRF fusion -> rerank top 5 by max(lexical, semantic)
+                       -> non_payable if lexical >= 0.7 or semantic >= 0.95
+  -> [TODO] payout.py  rules engine from arogya_sanjeevani_limits.yaml
+  -> [TODO] rag.py     policy-clause retrieval + reranker + citation check -> explanations
+pipeline.py glues these; scripts/ call pipeline.run_pipeline(path, llm, matcher)
+```
+
+Planned later: FastAPI (upload/status/result) -> Redis + RQ worker -> PostgreSQL + pgvector;
+Docker Compose; GitHub Actions; Langfuse or OpenTelemetry tracing; React UI; deployment.
+
+### Technologies (current)
+
+| Area | Choice | Notes |
+|---|---|---|
+| Language | Python 3.11.9 on owner's Windows machine | cloud dev copy used 3.13 |
+| Validation | Pydantic v2 | `claimcheck/schemas.py` |
+| PDF text | PyMuPDF (`import pymupdf`) | |
+| OCR | Tesseract via pytesseract | **not yet installed on the owner's machine** |
+| LLM (hosted) | Groq API, model `openai/gpt-oss-120b` | `llama-3.3-70b-versatile` was retired (404) |
+| LLM (local, later) | Ollama `qwen2.5:7b` | Weekend 11 comparison |
+| Embeddings | fastembed `BAAI/bge-small-en-v1.5` (ONNX, ~67 MB, downloads on first use) | |
+| Synthetic PDFs | reportlab, Faker (`en_IN`), numpy + Pillow for scan effects | |
+| HTTP | httpx | |
+| Tests | pytest | `pytest.ini` sets `pythonpath = .` |
+
+### Folder layout (owner's machine: `C:\Users\apurv\Documents\claimcheck`)
+
+```
+claimcheck/                 package
+  schemas.py                ItemCategory, PayableStatus, LineItem, Bill (+ validators, length_of_stay)
+  doc_types.py              loads configs/doc_types/*.yaml (document type = config)
+  text_extract.py           extract_text(path) -> ExtractedText(text, pages, ocr_pages); finds Tesseract
+  pii.py                    mask_pii(text) -> MaskResult(text, counts)
+  llm.py                    LLMResponse, GroqClient (429/5xx retries), OllamaClient, get_client()
+  extract.py                SYSTEM_PROMPT, extract_bill(text, llm) -> ExtractionResult; ExtractionError
+  match.py                  tokens/skeleton/lexical_similarity, BM25, FastEmbedder, Matcher(.prime, .match)
+  pipeline.py               run_pipeline(path, llm, matcher=None) -> PipelineResult
+configs/
+  doc_types/health_bill.yaml (active), offer_letter.yaml (planned fallback, schema not written)
+  matching.yaml             lexical 0.7, semantic 0.95, rrf_k 60, top_k 10, rerank_top 5
+data/
+  reference/irdai_non_payable_items.csv   146 rows: canonical_item, irdai_list, status, reason,
+                                          bill_category, aliases (pipe-separated)
+  reference/arogya_sanjeevani_limits.yaml limits + source URLs + clause numbers
+  reference/SOURCES.md
+  synthetic/                generated bill_XXXX.pdf + bill_XXXX.json (git-ignored)
+  private/                  real bills (git-ignored; does not exist yet)
+scripts/
+  generate_bills.py         --n --seed --out --scanned (default 0.3)
+  extract_bill.py           one bill through the pipeline; --provider, --no-embed, --json
+  evaluate_matching.py      matching only on true descriptions; --no-embed, --tune
+  evaluate_pipeline.py      end-to-end eval with breakdowns; --n, --provider, --no-embed
+  list_models.py            prints Groq models available to the key
+tests/                      test_generator, test_weekend2, test_match, test_weekend4 (39 tests)
+setup.bat                   one-click Windows setup (venv, install, tests, generate, .env)
+.env / .env.example         GROQ_API_KEY, GROQ_MODEL, OLLAMA_MODEL, OLLAMA_HOST, TESSERACT_CMD
+```
+
+---
+
+## 4. What has been implemented
+
+### Weekend 1 – foundations
+- `Bill`/`LineItem` schema with arithmetic validators. The same schema is used for ground truth
+  and for LLM output, so evaluation is a field-by-field comparison.
+- Synthetic bill generator writes `bill_XXXX.pdf` (what the pipeline reads) and
+  `bill_XXXX.json` (the correct answer).
+- Document types as config (`health_bill` active, `offer_letter` fallback stub).
+
+### Weekend 2 – reading bills
+- Text extraction with OCR fallback, PII masking, provider-agnostic LLM client, extraction with
+  error-feedback retries, `extract_bill.py` CLI.
+- **Verified on the owner's machine (bill_0001, old generator):** every number correct on the
+  first attempt, 2,035 tokens, ~4.5 s, `masked={'NAME': 1}`. The only mismatch was category on 3
+  items, which turned out to be a ground-truth bug in the generator (fixed).
+
+### Weekend 3 – matching
+- Researched and loaded **official sources**:
+  - IRDAI "Modification Guidelines on Standardization in Health Insurance", circular dated
+    27 Sep 2019, Annexure I: List I (68, not covered), List II (37, subsumed in room charges),
+    List III (23, subsumed in procedure charges), List IV (18, subsumed in cost of treatment).
+  - Arogya Sanjeevani policy wording (ICICI Lombard, UIN ICIHLIP20178V011920): room 2% of SI max
+    Rs 5,000/day (cl. 4.1(i)); ICU 5% max Rs 10,000/day (cl. 4.1(ii)); proportionate deduction
+    when room exceeds the limit, **except cost of medicines** (cl. 4.1 Note 2); 5% co-pay on each
+    admissible claim (cl. 9.3); non-payables in Annexure A. Also: cataract 25% of SI max
+    Rs 40,000; modern treatments 50% of SI; AYUSH 100%; pre 30 / post 60 days; SI Rs 50k–10 lakh.
+- Hybrid matcher (see §3). Thresholds tuned on bills 1–25, reported on held-out bills 26–50.
+- Generator made realistic: name variations (CAPS, "x 10"/"Pkt"/"(Sterile)" suffixes, typos,
+  vowel-dropped abbreviations), hard-negative payable look-alikes (Oxygen Therapy, Dressing,
+  Blood Transfusion, Physiotherapy), and payable consumables chosen so none are on IRDAI lists.
+
+### Weekend 4 – harder bills and full evaluation (code done, not yet run by the owner)
+- Generator v2: layouts `simple` / `sectioned` (headings + Sub Total rows) / `dated` (Date and Code
+  columns); day-wise pharmacy lines (multi-page bills); hospital abbreviations
+  ("INJ CEFTRIAX 1GM"); UHID and mobile in the header; ~30% noisy scans (rotation, blur, noise,
+  JPEG; no text layer). Writes `"_meta": {"layout", "scanned"}` into each JSON (ignored by `Bill`).
+- Extraction prompt updated for headings, subtotals, repeated headers, date/code columns, and
+  day-wise duplicate lines.
+- PATIENT_ID masking; Groq retries on 429/5xx using `retry-after`.
+- `evaluate_pipeline.py`: greedy alignment of true vs extracted lines (amount match + name
+  similarity, each extracted line used once); reports item recall/precision, description/
+  quantity/rate/amount/category exactness, header and totals exactness, fully-correct bills,
+  status accuracy, non-payable P/R/F1, latency p50/p95, tokens, attempts; breakdown by layout and
+  digital vs scanned; failures are recorded, not fatal; saves `eval/results/pipeline_*.json`.
+  Dry-run with a perfect fake LLM scored 1.0 everywhere it should.
+
+### Results so far (synthetic, treat as an upper bound)
+
+| Experiment | Precision | Recall | F1 |
+|---|---|---|---|
+| Matching v1, BM25 words only | 0.711 | 0.908 | 0.797 |
+| + tuned threshold (held-out) | 1.000 | 0.815 | 0.898 |
+| + two-way coverage, skeletons, rerank | 1.000 | 0.902 | 0.949 |
+| + noise words ignored (BM25 only) | 1.000 | 0.978 | 0.989 |
+| Hybrid BM25 + embeddings (owner's machine) | 1.000 | 0.978 | 0.989 |
+| BM25 only on v2 harder bills (cloud) | 1.000 | 0.989 | 0.995 |
+
+Finding: embeddings added nothing on synthetic data (all variation is letter-level). They are
+kept for real bills, where wording differs ("face covering" vs "mask").
+
+---
+
+## 5. Key decisions and why
+
+1. **Health claim checker over alternatives:** rarity, real stakes, both AI and SDE depth (§1).
+2. **Synthetic data first:** real bills are private and unlabelled; synthetic bills give exact
+   ground truth. Real bills are still needed for an honest number (§6).
+3. **The LLM only reads; code decides.** Payability comes from matching; money from tested
+   Python. Interview line: "never let the LLM do arithmetic or policy decisions."
+4. **One schema for truth and output** makes evaluation a direct comparison.
+5. **No LangChain.** Own ~100-line client: transparency, easy provider swap, our own telemetry.
+6. **`temperature: 0`** for reproducible evaluation.
+7. **Mask PII before any LLM call;** never store uploads.
+8. **Thresholds tuned on dev (1–25), reported on held-out (26–50),** never on the same data.
+9. **Word + char-trigram + consonant-skeleton tokens** handle typos and bill abbreviations.
+10. **Two-way coverage similarity** stops "Nursing Charges" matching "special nursing charges".
+11. **RRF only ranks; thresholds decide** "no match".
+12. **Tuning optimisation:** candidate and scores don't depend on thresholds, so score once and
+    sweep thresholds over stored scores; batch-embed queries (`Matcher.prime`).
+13. **Category drives room detection** (`category == room` -> `subject_to_limit`).
+14. **Fallback rule:** at the end of Weekend 4, if extraction plus matching is below ~70% on
+    synthetic bills, switch to the offer-letter project (most code reuses). No switching after.
+15. **Present as AI and SDE:** two versions of resume bullets at the end.
+
+---
+
+## 6. Known bugs, gaps and unfinished work
+
+Must do:
+- **Synthetic bills on the owner's machine are from the OLD generator** (no `_meta`). Run
+  `python scripts/generate_bills.py --n 50` before any evaluation.
+- **`evaluate_pipeline.py` has never been run with a real LLM.** That run is the Weekend 4 checkpoint.
+- **Tesseract not installed on Windows yet** (UB Mannheim build; auto-detected at
+  `C:\Program Files\Tesseract-OCR\tesseract.exe` or via `TESSERACT_CMD`). Scanned bills fail without it.
+- **No git repo yet.** `git init`, check `.gitignore` covers `.env`, `.venv/`, `data/synthetic/*`,
+  `data/private/`, then push to `github.com/Agarwalapurva/claimcheck`.
+- **Groq API key was visible in screenshots: rotate it** and update `.env`.
+- **CORD public receipt benchmark not done** (planned for bill-reading credibility).
+- **No real-bill test set yet.** Owner is collecting 5–20 bills from family/friends with consent
+  into `data/private/real/`. Plan: a script that pre-fills the answer JSON with the pipeline so
+  she only corrects mistakes.
+
+Known weaknesses:
+- Matching evaluation is optimistic: generator aliases come from the same CSV the matcher indexes.
+- Semantic threshold 0.95 means embeddings rarely decide anything on synthetic data.
+- Room detection depends on the LLM's category; there is **no ICU category** yet (needed for the
+  ICU cap in the payout engine; add `icu` to `ItemCategory`, generator, prompt and matcher).
+- Name masking only catches names after labels (Patient/Name/Attendant/Guardian); unlabelled
+  names pass through. Doctor names ("Dr. Naik") are not masked (intentional for now).
+- Groq free-tier rate limits are unknown; retries exist, but large `--n` runs may be slow.
+- `gpt-oss-120b` is a reasoning model, so latency is several seconds per bill.
+- Cosmetic generator quirks: packaging suffixes on service items ("Certificate Fee Pcs"); random
+  dates for non-pharmacy lines in the dated layout; List IV entry "hospitalisation for
+  evaluation/diagnostic purpose" can appear as a line item.
+- README "Your Weekend 1 tasks" checklist is outdated (the research is done).
+- `extract_bill.py` loads the embedding model by default (slow first call); `--no-embed` skips it.
+- `offer_letter` doc type: config only, `schemas_offer.py` not written.
+
+---
+
+## 7. What we were doing most recently
+
+1. Built the Weekend 4 work (harder bills, prompt updates, PII patient ID, retries, full
+   evaluation script, tests) and copied it to the owner's folder.
+2. Asked the owner to: install Tesseract, regenerate bills, run `pytest -q` (expect 39 passed),
+   then `python scripts/evaluate_pipeline.py --n 20` and share results. **Not done yet.**
+3. Agreed a teaching plan: next session starts with a lesson on hybrid search (BM25,
+   embeddings, RRF, reranking) and the evaluation metrics. She is also watching a RAG crash
+   course (chunking, vector DBs, embeddings, retrieval) to prepare for Weekend 7.
+
+---
+
+## 8. Next steps (in order)
+
+1. Owner environment: install Tesseract, rotate the Groq key, `git init` + first push.
+2. `python scripts/generate_bills.py --n 50 && python -m pytest -q && python scripts/evaluate_pipeline.py --n 20`.
+   Review results by layout and scanned vs digital. Fix extraction weak spots (prompt, OCR settings).
+   This is the go/no-go checkpoint.
+3. Lesson: hybrid search + evaluation (format in §10).
+4. **Weekends 5–6: payout engine** (`claimcheck/payout.py` + `tests/test_payout.py`), reading
+   only from `arogya_sanjeevani_limits.yaml`:
+   - Inputs: extracted `Bill` (with statuses), `sum_insured`, room type (normal vs ICU).
+   - Remove `non_payable` items (keep each with its IRDAI reason).
+   - Eligible daily room = min(pct x SI, max_per_day); ICU uses its own limit.
+   - If actual daily rent > eligible: room payable = eligible x days, and ratio = eligible / actual
+     is applied to other admissible items **except `exempt_categories` (pharmacy)**. Which heads
+     count as "associated" must be re-checked against the wording; keep it configurable.
+   - Decide and document how a bill-level discount is handled (e.g. pro-rata).
+   - Co-pay = 5% of the admissible amount; cap the result at the sum insured.
+   - Output: per-item admissible amount + reason, totals, deductions grouped by reason.
+   - Edge cases to test: 1-day stay, rent below the cap, ICU, zero discount, all items
+     non-payable, SI at min and max.
+   - Add a payout section to the evaluation (generator can compute expected payout).
+5. Weekend 7: RAG over policy wording: split into clauses with clause IDs, BM25 + vector,
+   cross-encoder reranker, citation enforcement (clause exists and quoted text appears in it,
+   else "Not found in policy wording"), recall@k and citation accuracy in evaluation.
+6. Weekends 8–9: FastAPI (upload/status/result), PostgreSQL + pgvector, Redis + RQ worker,
+   auto-delete uploads, Docker Compose, GitHub Actions running tests + evaluation gates.
+7. Weekend 10: tracing (Langfuse or OpenTelemetry), p50/p95, cost per claim, metrics endpoint,
+   latency gate in CI.
+8. Weekend 11: Ollama Qwen vs Groq comparison table (accuracy, latency, cost).
+9. Weekend 12: React UI (upload, progress, report with clause references).
+10. Weekend 13: deploy, 2-minute demo video, README with architecture + results, launch.
+11. In parallel: real-bill test set; CORD benchmark; final resume bullets (AI-led and SDE-led).
+
+Target: finished around Feb 2027; applications from about April 2027.
+
+---
+
+## 9. How to run (owner's machine, Git Bash in VS Code)
+
+```bash
+cd ~/Documents/claimcheck
+source .venv/Scripts/activate          # cmd/PowerShell: .venv\Scripts\activate
+pip install -r requirements.txt
+python scripts/generate_bills.py --n 50
+python -m pytest -q
+python scripts/extract_bill.py data/synthetic/bill_0001.pdf      # --no-embed, --json
+python scripts/evaluate_matching.py --tune                       # --no-embed
+python scripts/evaluate_pipeline.py --n 20                        # calls Groq per bill
+python scripts/list_models.py                                     # if Groq returns 404
+```
+
+---
+
+## 10. Working agreements
+
+- Claude writes the code; **after every part, teach it**: plain explanation with a project
+  example, short code walkthrough, ~5 interview questions with model answers, a short quiz.
+  Keep a learning log. The owner must be able to explain every line.
+- Keep all tests passing; add tests for every new module; use fakes (FakeLLM, FakeEmbedder)
+  so tests need no API key or model download.
+- Every quality claim needs an evaluation number. Tune on dev, report on held-out.
+- Never hard-code policy numbers; read the YAML. Cite official sources (IRDAI, policy wording).
+- Never commit `.env`, real bills, policy PDFs or patient data.
+- No LangChain in core code. Explain where it would fit if asked.
+- Concise explanations; she prefers direct execution over long preambles.
+- Be honest that synthetic results are an upper bound.
+
+---
+
+## 11. Resume bullet drafts (fill [XX] only with measured numbers)
+
+AI-led:
+> **ClaimCheck – Health Insurance Claim Estimator** | Python, LLMs, OCR, BM25 + embeddings, RAG, FastAPI, PostgreSQL/pgvector, Docker
+> - Built an LLM pipeline (OCR -> PII masking -> schema-validated extraction with retries) for Indian hospital bills: [XX]% line-item accuracy across [XX] bills in 3 layouts and scanned copies.
+> - Matched bill lines to IRDAI's 146 non-payable items with hybrid retrieval (BM25 + embeddings, RRF, reranking): F1 [XX] on held-out bills.
+> - RAG over policy wording with citation enforcement; local Qwen (Ollama) vs hosted LLM benchmarked on accuracy, latency and cost.
+
+SDE-led:
+> - Designed a tested rules engine for room-rent caps, proportionate deduction and co-payment, driven by policy config ([XX] unit tests).
+> - Built an async FastAPI service with Redis workers and PostgreSQL; Docker Compose; GitHub Actions CI gating on accuracy, recall and p95 latency.
+> - Instrumented tracing with p50/p95 latency and cost per claim; uploads auto-deleted; PII masked before any third-party call.
+
+---
+
+## 12. Sources
+
+- IRDAI circular, 27 Sep 2019 (copy): https://www.paramounttpa.com/Home/Download/Modification_Guidelines_on_Standardzation.pdf
+- Item-name cross-check: https://joinditto.in/articles/content/files/2026/02/IRDAI-List-of-Non-Payable-Items-in-Health-Insurance.pdf
+- Arogya Sanjeevani wording (ICICI Lombard): https://www.icicilombard.com/docs/default-source/policy-wordings-product-brochure/arogya-sanjeevani-policy-policy-wordings.pdf
+- SBI General prospectus: https://content.sbigeneral.in/uploads/037795a74a0649dbabac89bb341bfbb0.pdf
+- New India Assurance page: https://www.newindia.co.in/health-insurance/arogya-sanjeevani-policy
+- Benchmarks to use: CORD (naver-clova-ix/cord-v2), SROIE.

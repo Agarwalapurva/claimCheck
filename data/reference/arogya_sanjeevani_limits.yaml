@@ -1,0 +1,45 @@
+# Arogya Sanjeevani Policy (IRDAI-standard product; same terms for every insurer).
+# Values below are taken from the policy wording and insurer prospectuses listed under `sources`.
+# The payout engine must read limits from this file; never hard-code numbers.
+
+sources:
+  - name: ICICI Lombard Arogya Sanjeevani Policy wording (UIN ICIHLIP20178V011920), clauses 4.1, 4.7, 9.3, Annexure A
+    url: https://www.icicilombard.com/docs/default-source/policy-wordings-product-brochure/arogya-sanjeevani-policy-policy-wordings.pdf
+  - name: SBI General Arogya Sanjeevani prospectus (UIN SBIHLIP20180V011920), section I.A.1
+    url: https://content.sbigeneral.in/uploads/037795a74a0649dbabac89bb341bfbb0.pdf
+  - name: New India Assurance Arogya Sanjeevani page (UIN NIAHLIP25044V022425)
+    url: https://www.newindia.co.in/health-insurance/arogya-sanjeevani-policy
+source_checked_on: 2026-11-04
+
+sum_insured:
+  min: 50000
+  max: 1000000
+  step: 50000            # per New India page; check your insurer's options
+
+room_rent:                # room, boarding and nursing (clause 4.1(i))
+  pct_of_sum_insured: 2
+  max_per_day: 5000
+icu:                      # ICU / ICCU (clause 4.1(ii))
+  pct_of_sum_insured: 5
+  max_per_day: 10000
+
+proportionate_deduction:  # clause 4.1, Note 2
+  applies: true
+  rule: >
+    If admitted to a room/ICU above the eligible limit, other hospital expenses are
+    reduced in the ratio (eligible rate / actual rate).
+  exempt_categories: [pharmacy]   # wording: "except for cost of medicines"
+
+co_payment_pct: 5         # clause 9.3: on each and every admissible claim
+
+sub_limits:
+  cataract:
+    pct_of_sum_insured: 25
+    max_per_eye_or_claim: 40000   # confirm per-eye vs per-claim in the wording you use
+  modern_treatments_pct_of_sum_insured: 50
+  ayush_pct_of_sum_insured: 100
+
+pre_hospitalisation_days: 30
+post_hospitalisation_days: 60
+
+non_payable_items_file: data/reference/irdai_non_payable_items.csv   # Annexure A, Lists I-IV
