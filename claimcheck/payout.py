@@ -8,17 +8,25 @@ Arogya Sanjeevani rules applied, in order:
      patient actually owes, not on the pre-discount price).
   2. Non-payable items (IRDAI Annexure A) are removed.
   3. Room rent is capped per day: min(2% of sum insured, Rs 5,000); ICU: min(5%, Rs 10,000).
-  4. Proportionate deduction (cl. 4.1 Note 2): if the room's daily rent is above the eligible
-     limit, other admissible items are paid in the ratio eligible / actual, except the
-     exempt categories in the YAML (cost of medicines = pharmacy).
-  5. Co-payment (cl. 9.3): 5% of the admissible amount.
+  4. Proportionate deduction (New India UIN NIAHLIP25044V022425 cl. 4.1 Note b; ICICI cl. 4.1
+     Note 2): if the room's daily rent is above the eligible limit, other admissible items are
+     paid in the ratio eligible / actual, "with the exception of cost of medicines"
+     (exempt_categories in the YAML = pharmacy).
+  5. Co-payment (NIA cl. 9.5 / ICICI cl. 9.3): 5% of the admissible amount.
   6. The result cannot exceed the sum insured.
 
 Interpretation choices (documented because the wording leaves room):
+  * Exemptions follow the policy wording (medicines only). Some sources say IRDAI also bars
+    the ratio on ICU, diagnostics, implants and devices; that is unverified in primary text,
+    so it is a report caveat (report_caveats in the YAML), not a rule.
+  * Hospitals without differential billing (same price whatever the room) should get no
+    proportionate deduction. A bill cannot show this, so it is a caveat, not a rule.
   * The proportionate ratio comes from the normal room. ICU lines are capped at the ICU limit
     but do not set the ratio.
   * ICU lines are recognised from the description (no separate ICU category yet).
-  * Sub-limits (cataract, modern treatments) and pre/post-hospitalisation are not handled in v1.
+  * Not handled in v1: sub-limits (cataract, modern treatments), road ambulance (Rs 2,000;
+    the wording also lists "ambulance" as non-payable), cumulative bonus on top of the
+    sum insured, pre/post-hospitalisation.
 
 Money is Decimal, rounded to paise, so totals add up exactly (floats would drift).
 """
@@ -74,6 +82,7 @@ class PayoutResult:
     sum_insured_cap: Decimal         # amount cut because the claim exceeded the sum insured
     estimated_payout: Decimal
     deductions_by_reason: dict[str, Decimal]   # these add up to patient_pays
+    caveats: list[str]                         # always shown with the estimate (from the YAML)
 
     @property
     def patient_pays(self) -> Decimal:
@@ -158,4 +167,5 @@ def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -
         eligible_room_per_day=room_limit, eligible_icu_per_day=icu_limit, proportion_ratio=ratio,
         admissible_total=admissible_total, co_payment=co_pay, sum_insured_cap=after_copay - payout,
         estimated_payout=payout, deductions_by_reason=by_reason,
+        caveats=list(policy.get("report_caveats", [])),
     )

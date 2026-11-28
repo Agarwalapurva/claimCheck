@@ -255,6 +255,14 @@ Must do:
   into `data/private/real/`. Plan: a script that pre-fills the answer JSON with the pipeline so
   she only corrects mistakes.
 
+Policy re-check (2026-11-28, New India UIN NIAHLIP25044V022425, see `data/reference/SOURCES.md`):
+- Proportionate deduction exempts **medicines only** per the wording (owner chose to follow the
+  wording). ICU/diagnostics/implants/devices exemptions and the "no differential billing" rule
+  are unverified in primary text, so they are `report_caveats` in the YAML, printed with every estimate.
+- **Ambulance conflict:** cl. 4.1.1(e) covers road ambulance up to Rs 2,000, but List I item 67
+  lists "AMBULANCE" as not covered. Matcher still marks ambulance non-payable; owner to decide.
+- Payout cap ignores cumulative bonus; sub-limits not applied.
+
 Known weaknesses:
 - Matching evaluation is optimistic: generator aliases come from the same CSV the matcher indexes.
 - Semantic threshold 0.95 means embeddings rarely decide anything on synthetic data.

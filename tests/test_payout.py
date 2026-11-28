@@ -164,3 +164,22 @@ def test_pipeline_returns_payout_when_sum_insured_given(tmp_path):
     assert result.payout.estimated_payout + sum(result.payout.deductions_by_reason.values()) \
         == result.payout.net_billed
     assert run_pipeline(pdf, FakeLLM([truth_json(bill)]), matcher).payout is None  # no SI -> no payout
+
+
+def test_caveats_come_with_every_estimate():
+    r = compute_payout(make([line("Room Rent", C.ROOM, 1, 2000)]), 300000)
+    assert r.caveats == load_policy()["report_caveats"]
+    text = " ".join(r.caveats)
+    assert "not a claim decision" in text and "differential billing" in text
+
+
+def test_policy_file_matches_2024_25_wording():
+    """Guard the numbers re-checked against New India UIN NIAHLIP25044V022425 on 2026-11-28."""
+    p = load_policy()
+    assert (p["room_rent"]["pct_of_sum_insured"], p["room_rent"]["max_per_day"]) == (2, 5000)
+    assert (p["icu"]["pct_of_sum_insured"], p["icu"]["max_per_day"]) == (5, 10000)
+    assert p["co_payment_pct"] == 5
+    assert p["proportionate_deduction"]["exempt_categories"] == ["pharmacy"]  # "cost of medicines"
+    assert p["sub_limits"]["cataract"]["max_per_eye_per_policy_year"] == 40000
+    assert p["ambulance_max_per_hospitalisation"] == 2000
+    assert any("NIAHLIP25044V022425" in s["name"] for s in p["sources"])

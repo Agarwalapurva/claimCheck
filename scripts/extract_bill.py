@@ -31,6 +31,9 @@ def print_payout(p) -> None:
         print(f"  - {reason:22s} Rs {amt:>12,.2f}")
     print(f"  Estimated payout         Rs {p.estimated_payout:>12,.2f}")
     print(f"  You pay                  Rs {p.patient_pays:>12,.2f}")
+    print("\n  Please note:")
+    for c in p.caveats:
+        print(f"  * {c}")
 
 
 def main() -> None:
