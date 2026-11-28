@@ -312,6 +312,19 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 - Exemptions = medicines only (policy wording); other possible exemptions are report caveats.
 - Sub-limits, cumulative bonus, pre/post-hospitalisation not in v1.
 
+**ICU + payout eval task (28 Nov), new synthetic set (ICU days, `_meta.sum_insured`):**
+- Dev 1–20 before prompt fix: 100% extracted, 95% fully correct, payout exact 80%, mean error
+  Rs 44 (0.1%), max Rs 515. All payout errors = IV fluids ("NS 500ML IVF") read as consumable,
+  losing the medicines exemption. Fix: prompt now defines every category.
+- Dev 1–10 after fix: payout exact 9/9 extracted bills. Run stopped at bill 11 (Groq daily
+  token limit 200k). **Still to run: dev 11–20, then held-out 21–50** (`--start 10 --n 10`,
+  `--start 20 --n 30`).
+- Bill 5 fails repeatably: LLM drops "Dietician Charges (Sterile)" (generator suffix quirk);
+  validation correctly rejects. Fix the generator quirk as its own task, not the prompt.
+- Re-runs vary even at temperature 0 (bill 5 passed once, failed twice): 1-bill differences
+  between runs are noise.
+- Matcher misses typo "Phone Cahrges" (telephone charges): known issue.
+
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section
 in the evaluation -> image clean-up before OCR (measure before/after on bills 21â€“50; count
