@@ -295,11 +295,24 @@ Known weaknesses:
 
 ## 8. Next steps (in order)
 
-**Update Nov 2026:** steps 1–2 done (Tesseract installed, key rotated, local git repo with commits,
-not yet pushed; checkpoint results in §4). Step 4 started: `claimcheck/payout.py` + `tests/test_payout.py`
-(12 tests, hand-computed) and `extract_bill.py --sum-insured`. Interpretation choices to confirm with
-the owner are listed at the top of `payout.py` (discount pro-rata; ratio from the normal room only;
-nursing outside the room cap). Still to do for step 4: ICU category, payout section in the evaluation.
+**Update 28 Nov 2026:** steps 1–2 done (Tesseract installed, key rotated, pushed to
+github.com/Agarwalapurva/claimcheck; checkpoint results in §4). Step 4 in progress:
+`claimcheck/payout.py` + `tests/test_payout.py` (hand-computed) and `extract_bill.py --sum-insured`.
+
+Payout interpretations **confirmed by the owner** (also in the `payout.py` docstring):
+- Bill discount shared pro-rata; caps compare with what was actually charged after discount.
+- **Room + nursing share ONE daily limit** ("Room Rent, Boarding, Nursing Expenses all inclusive",
+  NIA cl. 4.1 a): (room + nursing) <= limit x ward days, split pro-rata between the lines.
+  Nursing never also gets the proportionate ratio. Config: `room_rent.includes_categories`.
+- Proportionate ratio = limit / actual daily (room + nursing) charge (combined trigger).
+- ICU capped at its own limit, does not set the ratio; detected from the description for now.
+- Exemptions = medicines only (policy wording); other possible exemptions are report caveats.
+- Sub-limits, cumulative bonus, pre/post-hospitalisation not in v1.
+
+Agreed order of next tasks (one at a time, plan first): **road ambulance covered up to Rs 2,000
+per hospitalisation (specific clause 4.1.1 e wins over List I)** -> ICU category + payout section
+in the evaluation -> image clean-up before OCR (measure before/after on bills 21–50; count
+429/network errors separately and rerun them; never guess digits).
 Scanned-bill extraction (43% fully correct) is the main quality gap.
 
 1. Owner environment: install Tesseract, rotate the Groq key, `git init` + first push.

@@ -7,7 +7,9 @@ Arogya Sanjeevani rules applied, in order:
   1. Bill discount is shared pro-rata across all items (the insurer pays on what the
      patient actually owes, not on the pre-discount price).
   2. Non-payable items (IRDAI Annexure A) are removed.
-  3. Room rent is capped per day: min(2% of sum insured, Rs 5,000); ICU: min(5%, Rs 10,000).
+  3. Room rent, boarding and nursing are capped TOGETHER per day ("all inclusive", NIA cl. 4.1 a):
+     (room + nursing) <= min(2% of sum insured, Rs 5,000) x ward days. The capped amount is
+     shared between the room and nursing lines pro-rata. ICU lines: min(5%, Rs 10,000) per day.
   4. Proportionate deduction (New India UIN NIAHLIP25044V022425 cl. 4.1 Note b; ICICI cl. 4.1
      Note 2): if the room's daily rent is above the eligible limit, other admissible items are
      paid in the ratio eligible / actual, "with the exception of cost of medicines"
@@ -21,6 +23,9 @@ Interpretation choices (documented because the wording leaves room):
     so it is a report caveat (report_caveats in the YAML), not a rule.
   * Hospitals without differential billing (same price whatever the room) should get no
     proportionate deduction. A bill cannot show this, so it is a caveat, not a rule.
+  * The ratio is limit / actual daily (room + nursing) charge: the same quantity that is capped.
+    Nursing is inside the cap, so it never gets the ratio too (no double deduction).
+  * The cap is compared with what was actually charged after the bill discount.
   * The proportionate ratio comes from the normal room. ICU lines are capped at the ICU limit
     but do not set the ratio.
   * ICU lines are recognised from the description (no separate ICU category yet).
@@ -98,6 +103,16 @@ def _daily_limit(rule: dict, sum_insured: Decimal) -> Decimal:
                money(rule["max_per_day"]))
 
 
+def _split(total: Decimal, parts: list[Decimal]) -> list[Decimal]:
+    """Share `total` across `parts` in proportion, rounded to paise, summing exactly to `total`
+    (the last part absorbs the rounding paise)."""
+    whole = sum(parts, Decimal(0))
+    if not parts or whole == 0:
+        return [Decimal(0)] * len(parts)
+    shares = [money(total * p / whole) for p in parts[:-1]]
+    return shares + [total - sum(shares, Decimal(0))]
+
+
 def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -> PayoutResult:
     policy = policy or load_policy()
     si = money(sum_insured)
@@ -115,29 +130,49 @@ def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -
     gross = money(bill.gross_total)
     factor = (money(bill.net_payable) / gross) if gross > 0 else Decimal(1)
 
-    # 4 (prepared). Ratio from the dearest normal-room daily rate.
-    ward_rates = [money(li.rate) for li in bill.line_items
-                  if _is_room(li) and not ICU_PATTERN.search(li.description)]
-    actual = max(ward_rates, default=Decimal(0))
-    ratio = min(Decimal(1), room_limit / actual) if actual > 0 else Decimal(1)
+    billed_of = [money(money(li.amount) * factor) for li in bill.line_items]
+
+    # 3. Room group: "Room Rent, Boarding, Nursing Expenses all inclusive" share ONE daily limit.
+    #    Group = non-ICU, payable lines whose category is in room_rent.includes_categories.
+    in_group = set(policy["room_rent"].get("includes_categories", ["room"]))
+    group_idx = [k for k, li in enumerate(bill.line_items)
+                 if li.payable_status != PayableStatus.NON_PAYABLE and li.category.value in in_group
+                 and not (_is_room(li) and ICU_PATTERN.search(li.description))]
+    ward_days = sum(Decimal(str(li.quantity)) for k, li in enumerate(bill.line_items)
+                    if k in group_idx and _is_room(li))
+    if ward_days == 0 and group_idx:          # e.g. nursing billed but no ward room line
+        ward_days = Decimal(bill.length_of_stay)
+    group_billed = sum((billed_of[k] for k in group_idx), Decimal(0))
+    group_cap = room_limit * ward_days
+    group_admissible = min(group_billed, group_cap)
+    group_share = _split(group_admissible, [billed_of[k] for k in group_idx])  # pro-rata, exact
+
+    # 4 (prepared). Ratio = eligible daily limit / actual daily (room + nursing) charge.
+    actual_per_day = group_billed / ward_days if ward_days else Decimal(0)
+    ratio = min(Decimal(1), room_limit / actual_per_day) if actual_per_day > 0 else Decimal(1)
     apply_ratio = policy["proportionate_deduction"]["applies"] and ratio < 1
 
     items: list[ItemPayout] = []
-    for li in bill.line_items:
-        billed = money(money(li.amount) * factor)
+    for k, li in enumerate(bill.line_items):
+        billed = billed_of[k]
         reason = group = ""
         if li.payable_status == PayableStatus.NON_PAYABLE:
             admissible = Decimal(0)
             group = "Non-payable items"
             reason = f"On IRDAI non-payable list: {li.reference_item or li.description}"
-        elif _is_room(li):
-            icu = bool(ICU_PATTERN.search(li.description))
-            limit = icu_limit if icu else room_limit
-            capped = money(min(money(li.rate), limit) * Decimal(str(li.quantity)) * factor)
+        elif k in group_idx:
+            admissible = group_share[group_idx.index(k)]
+            if admissible < billed:
+                group = "Room rent above limit"
+                reason = (f"Room + nursing Rs {money(actual_per_day)}/day together; "
+                          f"eligible Rs {room_limit}/day (all inclusive)")
+        elif _is_room(li):  # ICU / ICCU line: its own limit, does not set the ratio
+            # Compare what was actually charged (after discount) with the full daily limit.
+            capped = money(icu_limit * Decimal(str(li.quantity)))
             admissible = min(billed, capped)
             if admissible < billed:
-                group = "ICU above limit" if icu else "Room rent above limit"
-                reason = f"{'ICU' if icu else 'Room'} charged Rs {money(li.rate)}/day; eligible Rs {limit}/day"
+                group = "ICU above limit"
+                reason = f"ICU charged Rs {money(billed / Decimal(str(li.quantity)))}/day; eligible Rs {icu_limit}/day"
         elif apply_ratio and li.category.value not in exempt:
             admissible = money(billed * ratio)
             group = "Proportionate deduction"

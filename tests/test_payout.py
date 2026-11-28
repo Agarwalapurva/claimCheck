@@ -35,23 +35,71 @@ def make(items, discount=0.0, days=None):
 
 
 def test_room_above_limit_triggers_proportionate_deduction_except_pharmacy():
-    # SI 3 lakh: room limit = min(2% = 6,000, max 5,000) = 5,000/day. Actual 8,000 -> ratio 0.625
-    bill = make([line("Room Rent - Private", C.ROOM, 4, 8000),         # 32,000 -> 5,000 x 4 = 20,000
-                 line("Nursing Charges", C.NURSING, 4, 1000),          # 4,000 x 0.625 = 2,500
-                 line("Consultant Visit", C.DOCTOR, 5, 1500),          # 7,500 x 0.625 = 4,687.50
+    # SI 3 lakh: limit = min(2% = 6,000, max 5,000) = 5,000/day for room + nursing TOGETHER.
+    # Room 8,000 + nursing 1,000 = 9,000/day for 4 days -> cap 20,000 for both; ratio 5,000/9,000
+    bill = make([line("Room Rent - Private", C.ROOM, 4, 8000),         # 32,000 x 20/36 = 17,777.78
+                 line("Nursing Charges", C.NURSING, 4, 1000),          # 4,000 x 20/36 = 2,222.22
+                 line("Consultant Visit", C.DOCTOR, 5, 1500),          # 7,500 x 0.5556 = 4,166.67
                  line("Inj. Ceftriaxone 1g", C.PHARMACY, 20, 100),     # 2,000 exempt -> 2,000
                  line("Gloves", C.CONSUMABLE, 1, 500, S.NON_PAYABLE, "gloves")])  # 0
     r = compute_payout(bill, 300000)
-    assert r.eligible_room_per_day == D("5000.00") and r.proportion_ratio == D("0.625")
-    assert [i.admissible for i in r.items] == [D("20000.00"), D("2500.00"), D("4687.50"), D("2000.00"), D(0)]
-    assert r.admissible_total == D("29187.50")
-    assert r.co_payment == D("1459.38")                  # 5% of 29,187.50 = 1,459.375 -> round half up
-    assert r.estimated_payout == D("27728.12")
+    assert r.eligible_room_per_day == D("5000.00") and round(r.proportion_ratio, 4) == D("0.5556")
+    assert [i.admissible for i in r.items] == [D("17777.78"), D("2222.22"), D("4166.67"), D("2000.00"), D(0)]
+    assert r.items[0].admissible + r.items[1].admissible == D("20000.00")  # room + nursing = cap
+    assert r.admissible_total == D("26166.67")
+    assert r.co_payment == D("1308.33")                  # 5% of 26,166.67 = 1,308.3335
+    assert r.estimated_payout == D("24858.34")
     assert r.deductions_by_reason == {"Non-payable items": D("500.00"),
-                                      "Room rent above limit": D("12000.00"),
-                                      "Proportionate deduction": D("4312.50"),
-                                      "Co-payment": D("1459.38")}
-    assert sum(r.deductions_by_reason.values()) == r.patient_pays == D("18271.88")
+                                      "Room rent above limit": D("16000.00"),   # 36,000 - 20,000
+                                      "Proportionate deduction": D("3333.33"),  # 7,500 - 4,166.67
+                                      "Co-payment": D("1308.33")}
+    assert sum(r.deductions_by_reason.values()) == r.patient_pays == D("21141.66")
+
+
+def test_room_under_limit_but_room_plus_nursing_over():
+    # SI 2 lakh: limit 4,000/day. Room 3,500 alone is fine, but + nursing 1,500 = 5,000/day
+    bill = make([line("Room Rent - Semi-Private", C.ROOM, 2, 3500),    # 7,000 x 8/10 = 5,600
+                 line("Nursing Charges", C.NURSING, 2, 1500),          # 3,000 x 8/10 = 2,400
+                 line("CBC", C.INVESTIGATION, 1, 1000)])               # 1,000 x 0.8 = 800
+    r = compute_payout(bill, 200000)
+    assert r.proportion_ratio == D("0.8")                # 4,000 / 5,000
+    assert [i.admissible for i in r.items] == [D("5600.00"), D("2400.00"), D("800.00")]
+    assert "all inclusive" in r.items[1].reason
+
+
+def test_room_plus_nursing_within_limit_nothing_cut():
+    # SI 5 lakh: limit 5,000/day; 3,000 + 1,500 = 4,500/day
+    r = compute_payout(make([line("Room Rent", C.ROOM, 3, 3000), line("Nursing Charges", C.NURSING, 3, 1500),
+                             line("Doctor", C.DOCTOR, 1, 2000)]), 500000)
+    assert r.proportion_ratio == 1
+    assert all(i.admissible == i.billed for i in r.items)
+    assert r.deductions_by_reason == {"Co-payment": D("775.00")}   # 5% of 15,500
+
+
+def test_nursing_never_gets_the_proportionate_ratio_too():
+    # Nursing is inside the cap; it must not ALSO be multiplied by the ratio (double deduction)
+    r = compute_payout(make([line("Room Rent", C.ROOM, 1, 9000), line("Nursing Charges", C.NURSING, 1, 1000)]),
+                       300000)
+    assert r.proportion_ratio == D("0.5")                # 5,000 / 10,000
+    assert r.items[1].admissible == D("500.00")          # 1,000 x 5/10 share of the cap, not x 0.5 again
+    assert r.items[1].group == "Room rent above limit"
+    assert "Proportionate deduction" not in r.deductions_by_reason
+
+
+def test_icu_lines_stay_outside_the_room_nursing_group():
+    # SI 1 lakh: ward limit 2,000/day, ICU limit 5,000/day. ICU 6,000 x 2; ward 1,500 + nursing 500
+    r = compute_payout(make([line("ICU Charges", C.ROOM, 2, 6000),           # capped 10,000
+                             line("Room Rent - General Ward", C.ROOM, 1, 1500),
+                             line("Nursing Charges", C.NURSING, 1, 500)], days=3), 100000)
+    assert r.proportion_ratio == 1                       # ward 1,500 + 500 = 2,000 = limit
+    assert [i.admissible for i in r.items] == [D("10000.00"), D("1500.00"), D("500.00")]
+
+
+def test_discount_is_compared_with_the_full_daily_limit():
+    # Room 5,500/day with 10% discount -> actually charged 4,950/day, under the 5,000 limit
+    r = compute_payout(make([line("Room Rent", C.ROOM, 2, 5500)], discount=1100), 500000)
+    assert r.items[0].billed == D("9900.00") and r.items[0].admissible == D("9900.00")
+    assert r.proportion_ratio == 1
 
 
 def test_room_within_limit_only_copay():

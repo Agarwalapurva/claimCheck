@@ -22,6 +22,7 @@ sum_insured:
 room_rent:                # "Room Rent, Boarding, Nursing Expenses all inclusive" (NIA cl. 4.1 a; ICICI cl. 4.1(i))
   pct_of_sum_insured: 2
   max_per_day: 5000
+  includes_categories: [room, nursing]   # one shared daily limit ("all inclusive")
 icu:                      # ICU / ICCU (NIA cl. 4.1 b). ICU charges include critical care nursing and intensivist (NIA def. 3.29)
   pct_of_sum_insured: 5
   max_per_day: 10000
