@@ -3,6 +3,7 @@
 Usage:
   python scripts/extract_bill.py data/synthetic/bill_0001.pdf
   python scripts/extract_bill.py data/synthetic/bill_0001.pdf --provider ollama
+  python scripts/extract_bill.py data/synthetic/bill_0001.pdf --sum-insured 300000
 """
 import argparse
 import sys
@@ -19,6 +20,19 @@ from claimcheck.pipeline import run_pipeline  # noqa: E402
 REF = ROOT / "data" / "reference" / "irdai_non_payable_items.csv"
 
 
+def print_payout(p) -> None:
+    print(f"\n== Estimated payout (sum insured Rs {p.sum_insured:,}) ==  ESTIMATE ONLY, not a claim decision")
+    print(f"Eligible room rent Rs {p.eligible_room_per_day:,}/day; proportion ratio {p.proportion_ratio:.4f}")
+    for i in p.items:
+        if i.reason:
+            print(f"  - {i.description[:40]:40s} {i.billed:>10,.2f} -> {i.admissible:>10,.2f}  {i.reason}")
+    print(f"\n  Billed (after discount)  Rs {p.net_billed:>12,.2f}")
+    for reason, amt in p.deductions_by_reason.items():
+        print(f"  - {reason:22s} Rs {amt:>12,.2f}")
+    print(f"  Estimated payout         Rs {p.estimated_payout:>12,.2f}")
+    print(f"  You pay                  Rs {p.patient_pays:>12,.2f}")
+
+
 def main() -> None:
     load_dotenv(ROOT / ".env")
     ap = argparse.ArgumentParser()
@@ -26,13 +40,15 @@ def main() -> None:
     ap.add_argument("--provider", default="groq", choices=["groq", "ollama"])
     ap.add_argument("--no-embed", action="store_true", help="match with BM25 only")
     ap.add_argument("--json", action="store_true", help="print the full JSON")
+    ap.add_argument("--sum-insured", type=float, help="also estimate the payout (e.g. 300000)")
     args = ap.parse_args()
 
     embedder = None
     if not args.no_embed:
         from claimcheck.match import FastEmbedder
         embedder = FastEmbedder()
-    result = run_pipeline(args.file, get_client(args.provider), Matcher(REF, embedder))
+    result = run_pipeline(args.file, get_client(args.provider), Matcher(REF, embedder),
+                          sum_insured=args.sum_insured)
     ex = result.extraction
     if args.json:
         print(ex.bill.model_dump_json(indent=2))
@@ -40,6 +56,8 @@ def main() -> None:
     for li in ex.bill.line_items:
         ref = f" ({li.reference_item})" if li.reference_item else ""
         print(f"{li.description[:42]:42s} {li.amount:10,.2f}  {li.payable_status.value}{ref}")
+    if result.payout:
+        print_payout(result.payout)
     print(f"\npages={result.pages} ocr_pages={result.ocr_pages} masked={result.pii_masked}")
     print(f"attempts={ex.attempts} tokens={ex.total_tokens} latency={ex.total_latency_ms:.0f} ms")
 

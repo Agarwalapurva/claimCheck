@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from claimcheck.llm import get_client  # noqa: E402
+from claimcheck.llm import LLMUnavailableError, get_client  # noqa: E402
 from claimcheck.match import Matcher, lexical_similarity  # noqa: E402
 from claimcheck.pipeline import run_pipeline  # noqa: E402
 
@@ -144,12 +144,15 @@ def main() -> None:
     load_dotenv(ROOT / ".env")
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=20, help="number of bills to evaluate")
+    ap.add_argument("--start", type=int, default=0,
+                    help="skip this many bills first (dev = bills 1-20, held-out = --start 20)")
+    ap.add_argument("--tag", default="", help="suffix for the results file name")
     ap.add_argument("--provider", default="groq", choices=["groq", "ollama"])
     ap.add_argument("--no-embed", action="store_true")
     ap.add_argument("--data", type=Path, default=ROOT / "data" / "synthetic")
     args = ap.parse_args()
 
-    files = sorted(args.data.glob("bill_*.json"))[: args.n]
+    files = sorted(args.data.glob("bill_*.json"))[args.start: args.start + args.n]
     if not files:
         sys.exit("No bills found. Run: python scripts/generate_bills.py --n 50")
     embedder = None
@@ -160,7 +163,7 @@ def main() -> None:
     matcher = Matcher(REF, embedder)
     llm = get_client(args.provider)
 
-    rows, failures = [], []
+    rows, failures, stopped = [], [], None
     for i, jf in enumerate(files, 1):
         truth = json.loads(jf.read_text())
         meta = truth.get("_meta", {"layout": "simple", "scanned": False})
@@ -171,15 +174,25 @@ def main() -> None:
             row = score_bill(truth, pred)
             row.update(tokens=res.extraction.total_tokens, attempts=res.extraction.attempts,
                        latency_ms=(time.perf_counter() - start) * 1000, ocr_pages=res.ocr_pages)
+        except LLMUnavailableError as e:  # not the bill's fault (no network/quota/key): stop
+            stopped = f"Stopped early at {jf.name} ({len(rows)} bills scored): {e}"
+            print(f"\n{stopped}", flush=True)
+            break
         except Exception as e:  # a failed bill counts against us, it doesn't stop the run
             row = score_bill(truth, None)
             failures.append((jf.name, f"{type(e).__name__}: {str(e)[:200]}"))
+            if getattr(e, "last_reply", ""):  # keep the raw answer so we can see what went wrong
+                failed_dir = ROOT / "eval" / "results" / "failed"
+                failed_dir.mkdir(parents=True, exist_ok=True)
+                (failed_dir / f"{jf.stem}_{args.provider}.txt").write_text(f"{e}\n\n{e.last_reply}")
         row.update(file=jf.name, layout=meta["layout"], scanned=meta["scanned"])
         rows.append(row)
         flag = "FAILED" if row["failed"] else f"{row['matched']}/{row['truth_items']} items"
         print(f"[{i}/{len(files)}] {jf.name} ({meta['layout']}{', scanned' if meta['scanned'] else ''}): {flag}",
               flush=True)
 
+    if not rows:
+        sys.exit(stopped or "Nothing was scored.")
     overall = summarise(rows)
     print("\n== Overall ==")
     for k, v in overall.items():
@@ -194,9 +207,15 @@ def main() -> None:
 
     out = ROOT / "eval" / "results"
     out.mkdir(parents=True, exist_ok=True)
-    name = f"pipeline_{args.provider}{'_bm25' if args.no_embed else ''}.json"
-    (out / name).write_text(json.dumps({"overall": overall, "bills": rows, "failures": failures}, indent=2))
+    name = f"pipeline_{args.provider}{'_bm25' if args.no_embed else ''}{'_' + args.tag if args.tag else ''}.json"
+    settings = {"start": args.start, "n": len(files), "model": getattr(llm, "model", None),
+                "reasoning_effort": getattr(llm, "reasoning_effort", None),
+                "max_tokens": getattr(llm, "max_tokens", None)}
+    (out / name).write_text(json.dumps({"settings": settings, "overall": overall, "bills": rows,
+                                        "failures": failures, "stopped_early": stopped}, indent=2))
     print(f"\n  Saved to eval/results/{name}")
+    if stopped:
+        print(f"  WARNING: {stopped}")
 
 
 if __name__ == "__main__":

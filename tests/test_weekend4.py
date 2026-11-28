@@ -1,5 +1,6 @@
 """Tests for harder bills (layouts, scans), patient-ID masking and the evaluation scorer."""
 import copy
+import json
 import random
 
 import pytest
@@ -80,3 +81,83 @@ def test_alignment_handles_repeated_daywise_lines():
 def test_failed_extraction_counts_as_zero(bill):
     s = summarise([score_bill(truth_dict(bill), None)])
     assert s["extraction_success_rate"] == 0.0 and s["item_recall"] == 0.0
+
+
+# --- LLM client edge cases (no network: _post is replaced by canned responses) ---
+import httpx
+
+from claimcheck.extract import ExtractionError, extract_bill
+from claimcheck.llm import GroqClient, LLMAuthError, LLMResponse, LLMUnavailableError
+
+
+class CannedGroq(GroqClient):
+    def __init__(self, response: httpx.Response):
+        super().__init__(api_key="test")
+        self.response = response
+
+    def _post(self, system, user):
+        return self.response
+
+
+def test_groq_json_validate_failure_is_returned_not_raised():
+    resp = httpx.Response(400, json={"error": {"code": "json_validate_failed",
+                                               "failed_generation": '{"bill_number": '}})
+    out = CannedGroq(resp).complete_json("s", "u")
+    assert out.finish_reason == "invalid_json" and out.text == '{"bill_number": '
+
+
+def test_groq_bad_key_raises_auth_error():
+    with pytest.raises(LLMAuthError):
+        CannedGroq(httpx.Response(401, json={"error": {"code": "invalid_api_key"}})).complete_json("s", "u")
+
+
+def test_groq_optional_tuning_knobs(monkeypatch):
+    monkeypatch.delenv("GROQ_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("GROQ_MAX_TOKENS", raising=False)
+    payload = CannedGroq(httpx.Response(200))._payload("s", "u")  # tuned defaults
+    assert payload["reasoning_effort"] == "low" and payload["max_completion_tokens"] == 16000
+    monkeypatch.setenv("GROQ_REASONING_EFFORT", "none")
+    monkeypatch.setenv("GROQ_MAX_TOKENS", "8000")
+    payload = CannedGroq(httpx.Response(200))._payload("s", "u")
+    assert "reasoning_effort" not in payload and payload["max_completion_tokens"] == 8000
+
+
+class ScriptedLLM:
+    def __init__(self, replies):
+        self.replies, self.prompts = list(replies), []
+
+    def complete_json(self, system, user):
+        self.prompts.append(user)
+        return self.replies.pop(0)
+
+
+def test_cut_off_answer_gets_specific_feedback_and_retry(bill):
+    good = json.dumps(truth_dict(bill))
+    llm = ScriptedLLM([LLMResponse(text=good[:50], model="f", finish_reason="length"),
+                       LLMResponse(text=good, model="f")])
+    assert extract_bill("text", llm).attempts == 2
+    assert "cut off" in llm.prompts[1]
+
+
+def test_extraction_error_keeps_last_reply():
+    llm = ScriptedLLM([LLMResponse(text="{}", model="f") for _ in range(3)])
+    with pytest.raises(ExtractionError) as e:
+        extract_bill("text", llm)
+    assert e.value.last_reply == "{}"
+
+
+def test_groq_network_failure_becomes_unavailable(monkeypatch):
+    monkeypatch.setattr("claimcheck.llm.time.sleep", lambda s: None)  # don't actually wait
+
+    class Offline(GroqClient):
+        def _post(self, system, user):
+            raise httpx.ConnectError("getaddrinfo failed")
+
+    with pytest.raises(LLMUnavailableError):
+        Offline(api_key="test").complete_json("s", "u")
+
+
+def test_groq_quota_exhausted_becomes_unavailable(monkeypatch):
+    monkeypatch.setattr("claimcheck.llm.time.sleep", lambda s: None)
+    with pytest.raises(LLMUnavailableError):
+        CannedGroq(httpx.Response(429, headers={"retry-after": "1"}, text="TPD")).complete_json("s", "u")

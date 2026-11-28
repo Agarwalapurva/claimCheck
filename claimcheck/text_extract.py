@@ -23,6 +23,11 @@ class ExtractedText:
 
 WINDOWS_TESSERACT = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
 
+# Page segmentation mode 6 = "one uniform block of text": Tesseract reads each table row
+# left to right. The default (3) splits a bill table into columns, so the description,
+# quantity, rate and amount of one item end up far apart and the LLM must re-pair them.
+OCR_CONFIG = "--psm 6"
+
 
 def find_tesseract() -> str | None:
     """TESSERACT_CMD in .env, else on PATH, else the default Windows install folder."""
@@ -43,7 +48,7 @@ def _ocr_image(image) -> str:
         raise RuntimeError("This bill is a scan/photo and needs Tesseract OCR. Install it "
                            "(Windows: UB Mannheim installer) or set TESSERACT_CMD in .env.")
     pytesseract.pytesseract.tesseract_cmd = cmd
-    return pytesseract.image_to_string(image)
+    return pytesseract.image_to_string(image, config=OCR_CONFIG)
 
 
 def _ocr_pdf_page(page: "pymupdf.Page") -> str:

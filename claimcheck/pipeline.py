@@ -9,6 +9,7 @@ from pathlib import Path
 from claimcheck.extract import ExtractionResult, extract_bill
 from claimcheck.llm import LLMClient
 from claimcheck.match import Matcher
+from claimcheck.payout import PayoutResult, compute_payout
 from claimcheck.pii import mask_pii
 from claimcheck.text_extract import extract_text
 
@@ -19,9 +20,11 @@ class PipelineResult:
     pages: int
     ocr_pages: int
     pii_masked: dict[str, int]
+    payout: PayoutResult | None = None
 
 
-def run_pipeline(path: str | Path, llm: LLMClient, matcher: Matcher | None = None) -> PipelineResult:
+def run_pipeline(path: str | Path, llm: LLMClient, matcher: Matcher | None = None,
+                 sum_insured: float | None = None) -> PipelineResult:
     raw = extract_text(path)
     masked = mask_pii(raw.text)
     extraction = extract_bill(masked.text, llm)
@@ -29,5 +32,8 @@ def run_pipeline(path: str | Path, llm: LLMClient, matcher: Matcher | None = Non
         for li in extraction.bill.line_items:
             m = matcher.match(li.description, li.category)
             li.payable_status, li.reference_item = m.status, m.reference_item
-    return PipelineResult(extraction=extraction, pages=raw.pages,
-                          ocr_pages=raw.ocr_pages, pii_masked=masked.counts)
+    payout = None
+    if matcher and sum_insured:  # money needs statuses, so only after matching
+        payout = compute_payout(extraction.bill, sum_insured)
+    return PipelineResult(extraction=extraction, pages=raw.pages, ocr_pages=raw.ocr_pages,
+                          pii_masked=masked.counts, payout=payout)

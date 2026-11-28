@@ -22,6 +22,18 @@ class LLMResponse:
     input_tokens: int = 0
     output_tokens: int = 0
     latency_ms: float = 0.0
+    # "stop" = finished normally, "length" = cut off by the token limit,
+    # "invalid_json" = the provider's JSON mode rejected the output (text holds what it generated)
+    finish_reason: str = "stop"
+
+
+class LLMUnavailableError(RuntimeError):
+    """The provider cannot be used right now (no network, quota used up, bad key).
+    This says nothing about the bill, so an evaluation should stop, not score it as a failure."""
+
+
+class LLMAuthError(LLMUnavailableError):
+    """Bad or revoked API key."""
 
 
 class LLMClient(Protocol):
@@ -40,41 +52,75 @@ class GroqClient:
         # Model names change over time: check Groq's model list and set GROQ_MODEL in .env.
         self.model = model or os.environ.get("GROQ_MODEL", "openai/gpt-oss-120b")
         self.timeout = timeout
+        # Tuned on dev bills 1-20 (eval/results/pipeline_groq_dev_low_psm6.json): "low" reasoning
+        # was faster and more accurate than the default, and 16k output tokens stops long bills
+        # being cut off. Set either to "none" in .env to fall back to the provider default.
+        effort = os.environ.get("GROQ_REASONING_EFFORT", "low")
+        self.reasoning_effort = None if effort.lower() == "none" else effort
+        max_tokens = os.environ.get("GROQ_MAX_TOKENS", "16000")
+        self.max_tokens = None if max_tokens.lower() == "none" else int(max_tokens)
 
     def complete_json(self, system: str, user: str) -> LLMResponse:
         start = time.perf_counter()
-        for attempt in range(4):  # retry when Groq says "too many requests" or has a hiccup
-            resp = self._post(system, user)
+        resp = None
+        for attempt in range(4):  # retry on "too many requests", server hiccups and network blips
+            try:
+                resp = self._post(system, user)
+            except httpx.TransportError as e:  # DNS failure, connection refused, timeout...
+                if attempt == 3:
+                    raise LLMUnavailableError(f"Cannot reach Groq: {e}") from e
+                time.sleep(2 ** (attempt + 1))
+                continue
             if resp.status_code not in (429, 500, 502, 503) or attempt == 3:
                 break
             wait = float(resp.headers.get("retry-after", 2 ** (attempt + 1)))
             time.sleep(min(wait, 60))
+        latency_ms = (time.perf_counter() - start) * 1000
+        if resp.status_code in (401, 403):
+            raise LLMAuthError(f"Groq rejected the API key ({resp.status_code}). Update GROQ_API_KEY in .env.")
+        if resp.status_code == 429:  # still limited after waiting, e.g. the daily token quota is used up
+            raise LLMUnavailableError(f"Groq rate limit: {resp.text[:300]}")
+        if resp.status_code == 400:
+            # Groq checks JSON mode output itself and returns 400 if it is not valid JSON.
+            # That is a bad *answer*, not a bad request: hand it back so the caller's
+            # retry-with-feedback loop can deal with it like any other invalid JSON.
+            error = (resp.json() if resp.headers.get("content-type", "").startswith("application/json")
+                     else {}).get("error", {})
+            if error.get("code") == "json_validate_failed":
+                return LLMResponse(text=error.get("failed_generation") or "", model=self.model,
+                                   latency_ms=latency_ms, finish_reason="invalid_json")
         if resp.status_code != 200:
             # Show Groq's own error message (e.g. "model not found") instead of a bare status code
             raise RuntimeError(f"Groq API error {resp.status_code}: {resp.text[:500]}")
         data = resp.json()
         usage = data.get("usage", {})
+        choice = data["choices"][0]
         return LLMResponse(
-            text=data["choices"][0]["message"]["content"],
+            text=choice["message"]["content"] or "",
             model=self.model,
             input_tokens=usage.get("prompt_tokens", 0),
             output_tokens=usage.get("completion_tokens", 0),
-            latency_ms=(time.perf_counter() - start) * 1000,
+            latency_ms=latency_ms,
+            finish_reason=choice.get("finish_reason") or "stop",
         )
 
+    def _payload(self, system: str, user: str) -> dict:
+        payload = {
+            "model": self.model,
+            "temperature": 0,  # same input -> (nearly) same output; important for evaluation
+            "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}],
+        }
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
+        if self.max_tokens:
+            payload["max_completion_tokens"] = self.max_tokens
+        return payload
+
     def _post(self, system: str, user: str) -> httpx.Response:
-        return httpx.post(
-            self.URL,
-            headers={"Authorization": f"Bearer {self.api_key}"},
-            json={
-                "model": self.model,
-                "temperature": 0,  # same input -> (nearly) same output; important for evaluation
-                "response_format": {"type": "json_object"},
-                "messages": [{"role": "system", "content": system},
-                             {"role": "user", "content": user}],
-            },
-            timeout=self.timeout,
-        )
+        return httpx.post(self.URL, headers={"Authorization": f"Bearer {self.api_key}"},
+                          json=self._payload(system, user), timeout=self.timeout)
 
 
 class OllamaClient:

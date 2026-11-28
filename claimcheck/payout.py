@@ -1,0 +1,161 @@
+"""Step 5: the payout engine. Bill with payable statuses -> estimated insurer payout.
+
+Plain, tested Python. No LLM here: the LLM only reads the bill; the matcher says what is
+payable; this module does the money. Every limit comes from the policy YAML.
+
+Arogya Sanjeevani rules applied, in order:
+  1. Bill discount is shared pro-rata across all items (the insurer pays on what the
+     patient actually owes, not on the pre-discount price).
+  2. Non-payable items (IRDAI Annexure A) are removed.
+  3. Room rent is capped per day: min(2% of sum insured, Rs 5,000); ICU: min(5%, Rs 10,000).
+  4. Proportionate deduction (cl. 4.1 Note 2): if the room's daily rent is above the eligible
+     limit, other admissible items are paid in the ratio eligible / actual, except the
+     exempt categories in the YAML (cost of medicines = pharmacy).
+  5. Co-payment (cl. 9.3): 5% of the admissible amount.
+  6. The result cannot exceed the sum insured.
+
+Interpretation choices (documented because the wording leaves room):
+  * The proportionate ratio comes from the normal room. ICU lines are capped at the ICU limit
+    but do not set the ratio.
+  * ICU lines are recognised from the description (no separate ICU category yet).
+  * Sub-limits (cataract, modern treatments) and pre/post-hospitalisation are not handled in v1.
+
+Money is Decimal, rounded to paise, so totals add up exactly (floats would drift).
+"""
+import re
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+
+import yaml
+
+from claimcheck.schemas import Bill, ItemCategory, LineItem, PayableStatus
+
+ROOT = Path(__file__).resolve().parents[1]
+POLICY_YAML = ROOT / "data" / "reference" / "arogya_sanjeevani_limits.yaml"
+ICU_PATTERN = re.compile(r"\b(icu|iccu|nicu|picu|intensive care)\b", re.IGNORECASE)
+PAISE = Decimal("0.01")
+
+
+def money(x) -> Decimal:
+    return Decimal(str(x)).quantize(PAISE, rounding=ROUND_HALF_UP)
+
+
+def load_policy(path: Path = POLICY_YAML) -> dict:
+    return yaml.safe_load(Path(path).read_text())
+
+
+@dataclass
+class ItemPayout:
+    description: str
+    category: str
+    billed: Decimal       # after the item's share of the bill discount
+    admissible: Decimal   # what the policy covers for this item (before co-payment)
+    reason: str = ""      # why it was cut, in words ("" = paid in full)
+    group: str = ""       # short deduction type used to total deductions by reason
+
+    @property
+    def deduction(self) -> Decimal:
+        return self.billed - self.admissible
+
+
+@dataclass
+class PayoutResult:
+    sum_insured: Decimal
+    items: list[ItemPayout]
+    gross_total: Decimal
+    discount: Decimal
+    net_billed: Decimal
+    eligible_room_per_day: Decimal
+    eligible_icu_per_day: Decimal
+    proportion_ratio: Decimal        # 1 = no proportionate deduction
+    admissible_total: Decimal
+    co_payment: Decimal
+    sum_insured_cap: Decimal         # amount cut because the claim exceeded the sum insured
+    estimated_payout: Decimal
+    deductions_by_reason: dict[str, Decimal]   # these add up to patient_pays
+
+    @property
+    def patient_pays(self) -> Decimal:
+        return self.net_billed - self.estimated_payout
+
+
+def _is_room(li: LineItem) -> bool:
+    return li.category == ItemCategory.ROOM or li.payable_status == PayableStatus.SUBJECT_TO_LIMIT
+
+
+def _daily_limit(rule: dict, sum_insured: Decimal) -> Decimal:
+    return min(money(sum_insured * Decimal(str(rule["pct_of_sum_insured"])) / 100),
+               money(rule["max_per_day"]))
+
+
+def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -> PayoutResult:
+    policy = policy or load_policy()
+    si = money(sum_insured)
+    lo, hi = money(policy["sum_insured"]["min"]), money(policy["sum_insured"]["max"])
+    if not lo <= si <= hi:
+        raise ValueError(f"sum insured {si} is outside the policy range {lo}-{hi}")
+    if any(li.payable_status is None for li in bill.line_items):
+        raise ValueError("every line item needs payable_status: run the matcher first")
+
+    room_limit = _daily_limit(policy["room_rent"], si)
+    icu_limit = _daily_limit(policy["icu"], si)
+    exempt = set(policy["proportionate_deduction"]["exempt_categories"])
+
+    # 1. Share the bill discount pro-rata (factor = net / gross).
+    gross = money(bill.gross_total)
+    factor = (money(bill.net_payable) / gross) if gross > 0 else Decimal(1)
+
+    # 4 (prepared). Ratio from the dearest normal-room daily rate.
+    ward_rates = [money(li.rate) for li in bill.line_items
+                  if _is_room(li) and not ICU_PATTERN.search(li.description)]
+    actual = max(ward_rates, default=Decimal(0))
+    ratio = min(Decimal(1), room_limit / actual) if actual > 0 else Decimal(1)
+    apply_ratio = policy["proportionate_deduction"]["applies"] and ratio < 1
+
+    items: list[ItemPayout] = []
+    for li in bill.line_items:
+        billed = money(money(li.amount) * factor)
+        reason = group = ""
+        if li.payable_status == PayableStatus.NON_PAYABLE:
+            admissible = Decimal(0)
+            group = "Non-payable items"
+            reason = f"On IRDAI non-payable list: {li.reference_item or li.description}"
+        elif _is_room(li):
+            icu = bool(ICU_PATTERN.search(li.description))
+            limit = icu_limit if icu else room_limit
+            capped = money(min(money(li.rate), limit) * Decimal(str(li.quantity)) * factor)
+            admissible = min(billed, capped)
+            if admissible < billed:
+                group = "ICU above limit" if icu else "Room rent above limit"
+                reason = f"{'ICU' if icu else 'Room'} charged Rs {money(li.rate)}/day; eligible Rs {limit}/day"
+        elif apply_ratio and li.category.value not in exempt:
+            admissible = money(billed * ratio)
+            group = "Proportionate deduction"
+            reason = f"Room rent above limit: paid at {ratio:.2%} of the billed amount"
+        else:
+            admissible = billed
+        items.append(ItemPayout(li.description, li.category.value, billed, admissible, reason, group))
+
+    admissible_total = sum((i.admissible for i in items), Decimal(0))
+    co_pay = money(admissible_total * Decimal(str(policy["co_payment_pct"])) / 100)
+    after_copay = admissible_total - co_pay
+    payout = min(after_copay, si)
+
+    by_reason: dict[str, Decimal] = {}
+    for i in items:
+        if i.deduction > 0:
+            by_reason[i.group] = by_reason.get(i.group, Decimal(0)) + i.deduction
+    net_billed = sum((i.billed for i in items), Decimal(0))
+    discount = gross - net_billed  # nobody pays this, so it is not a "deduction"
+    if co_pay > 0:
+        by_reason["Co-payment"] = co_pay
+    if after_copay > payout:
+        by_reason["Above sum insured"] = after_copay - payout
+
+    return PayoutResult(
+        sum_insured=si, items=items, gross_total=gross, discount=discount, net_billed=net_billed,
+        eligible_room_per_day=room_limit, eligible_icu_per_day=icu_limit, proportion_ratio=ratio,
+        admissible_total=admissible_total, co_payment=co_pay, sum_insured_cap=after_copay - payout,
+        estimated_payout=payout, deductions_by_reason=by_reason,
+    )

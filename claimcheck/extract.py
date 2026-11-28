@@ -39,7 +39,9 @@ Rules:
 
 
 class ExtractionError(Exception):
-    pass
+    def __init__(self, message: str, last_reply: str = ""):
+        super().__init__(message)
+        self.last_reply = last_reply  # the model's final raw answer, kept for diagnosing failures
 
 
 @dataclass
@@ -68,6 +70,10 @@ def extract_bill(text: str, llm: LLMClient) -> ExtractionResult:
                         "Return corrected JSON only.")
         response = llm.complete_json(SYSTEM_PROMPT, user_msg)
         calls.append(response)
+        if response.finish_reason == "length":
+            last_error = ("Your answer was cut off by the length limit. Return the complete JSON, "
+                          "compactly, with no extra text.")
+            continue
         try:
             data = json.loads(response.text)
             bill = Bill.model_validate(data)
@@ -77,4 +83,5 @@ def extract_bill(text: str, llm: LLMClient) -> ExtractionResult:
         except ValidationError as e:
             last_error = str(e)[:2000]  # keep the feedback short
 
-    raise ExtractionError(f"Failed after {MAX_ATTEMPTS} attempts. Last error: {last_error}")
+    raise ExtractionError(f"Failed after {MAX_ATTEMPTS} attempts. Last error: {last_error}",
+                          last_reply=calls[-1].text if calls else "")

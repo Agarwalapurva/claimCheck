@@ -193,6 +193,23 @@ setup.bat                   one-click Windows setup (venv, install, tests, gener
 | Hybrid BM25 + embeddings (owner's machine) | 1.000 | 0.978 | 0.989 |
 | BM25 only on v2 harder bills (cloud) | 1.000 | 0.989 | 0.995 |
 
+### Weekend 4 checkpoint: full pipeline with Groq gpt-oss-120b (owner's machine, Nov 2026)
+
+Tuned on dev bills 1–20, reported on held-out bills 21–50 (`eval/results/pipeline_groq_*.json`).
+
+| Run (dev 1–20 unless noted) | Extracted | Fully correct | Scanned fully correct | NP F1 | p50 |
+|---|---|---|---|---|---|
+| Default reasoning, OCR psm 3 | 85% | 70% | 38% | 0.956 | 20.2 s |
+| + reasoning_effort low, 16k tokens | 80% | 65% | 13% | 0.990 | 13.7 s |
+| + Tesseract `--psm 6` (rows kept) | 95% | 80% | 50% | 0.969 | 13.5 s |
+| **Held-out 21–50, final settings** | **93%** | **87%** | **43% (3/7)** | **1.000** | **13.2 s** |
+
+Held-out: digital bills 23/23 fully correct; amounts 100% exact; 2 failures, both scans
+(OCR digit errors break qty x rate or totals validation). Fixes along the way: Groq
+`json_validate_failed` 400s now feed the retry loop; cut-off answers get specific feedback;
+network/quota/auth errors stop the eval instead of scoring zeros.
+**Go/no-go: GO** (well above the 70% bar). Weak spot = scanned bills.
+
 Finding: embeddings added nothing on synthetic data (all variation is letter-level). They are
 kept for real bills, where wording differs ("face covering" vs "mask").
 
@@ -269,6 +286,13 @@ Known weaknesses:
 ---
 
 ## 8. Next steps (in order)
+
+**Update Nov 2026:** steps 1–2 done (Tesseract installed, key rotated, local git repo with commits,
+not yet pushed; checkpoint results in §4). Step 4 started: `claimcheck/payout.py` + `tests/test_payout.py`
+(12 tests, hand-computed) and `extract_bill.py --sum-insured`. Interpretation choices to confirm with
+the owner are listed at the top of `payout.py` (discount pro-rata; ratio from the normal room only;
+nursing outside the room cap). Still to do for step 4: ICU category, payout section in the evaluation.
+Scanned-bill extraction (43% fully correct) is the main quality gap.
 
 1. Owner environment: install Tesseract, rotate the Groq key, `git init` + first push.
 2. `python scripts/generate_bills.py --n 50 && python -m pytest -q && python scripts/evaluate_pipeline.py --n 20`.
