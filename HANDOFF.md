@@ -325,6 +325,18 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
   between runs are noise.
 - Matcher misses typo "Phone Cahrges" (telephone charges): known issue.
 
+**OCR image clean-up (Task 4, 28 Nov), measured without the LLM** (`scripts/evaluate_ocr.py`):
+- Dev scans (6): all 5 steps together HURT (rows 0.956 -> 0.881). Deskew re-draws pixels and
+  Tesseract already copes with tilts <= ~4 deg; threshold loses thin strokes on blurry JPEGs.
+  Deskew now only acts at >= 2 deg; threshold off. Chosen on dev: **grayscale + denoise**.
+- Held-out scans (11): row recall 0.896 -> **0.928**, word 0.908 -> 0.930, numbers 0.987 -> 0.985
+  (same), 10% faster. +3 deg tilt stress test: rows 0.793 -> 0.847, numbers 0.908 -> 0.938.
+- Caveat: synthetic scans (150 dpi, <=1.5 deg, blur, noise, JPEG). Real phone photos (perspective,
+  shadows) need real bills to evaluate.
+- Eval `--resume`: quota/network stops leave bills `pending`; resume refuses if settings changed.
+- **Next (needs Groq quota): full dev 1–20 then held-out 21–50 LLM runs with final settings**
+  (OCR change means earlier dev numbers on this bill set are not comparable for scans).
+
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section
 in the evaluation -> image clean-up before OCR (measure before/after on bills 21â€“50; count
