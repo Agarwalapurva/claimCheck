@@ -180,3 +180,73 @@ def test_payout_scoring_measures_rupee_cost_of_a_missed_non_payable(bill):
     row = score_bill(t, pred, sum_insured=1000000)
     assert row["payout_exact"] == 0 and row["payout_abs_error"] > 0
     assert row["payout_got"] > row["payout_expected"]   # we would over-promise the patient
+
+
+def test_eval_counts_quota_stop_as_pending_and_resume_finishes(tmp_path, monkeypatch):
+    """A quota error mid-run leaves bills 'pending' (not failures); --resume runs only those."""
+    import json as _json
+    import sys as _sys
+    from types import SimpleNamespace
+
+    import scripts.evaluate_pipeline as ev
+    from claimcheck.extract import ExtractionResult
+    from claimcheck.schemas import Bill
+
+    data = tmp_path / "data"
+    data.mkdir()
+    for i in range(1, 4):  # three answer-key files; the fake pipeline returns them as "extracted"
+        Faker.seed(i)
+        b = make_bill(i, random.Random(i), Faker("en_IN"), NONPAY)
+        (data / f"bill_{i:04d}.json").write_text(_json.dumps(
+            {**b.model_dump(mode="json"), "_meta": {"layout": "simple", "scanned": False, "sum_insured": 300000}}))
+
+    calls = []
+
+    def fake_pipeline(pdf, llm, matcher):
+        calls.append(pdf.stem)
+        if quota_exhausted and pdf.stem == "bill_0002":
+            raise LLMUnavailableError("Groq rate limit: TPD")
+        bill = Bill.model_validate(_json.loads(pdf.with_suffix(".json").read_text()))
+        return SimpleNamespace(extraction=ExtractionResult(bill=bill, attempts=1, calls=[]), ocr_pages=0)
+
+    monkeypatch.setattr(ev, "run_pipeline", fake_pipeline)
+    monkeypatch.setattr(ev, "get_client", lambda provider: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(ev, "ROOT", tmp_path)
+    argv = ["x", "--n", "3", "--no-embed", "--data", str(data), "--tag", "t"]
+    result_file = tmp_path / "eval" / "results" / "pipeline_groq_bm25_t.json"
+
+    quota_exhausted = True
+    monkeypatch.setattr(_sys, "argv", argv)
+    ev.main()
+    first = _json.loads(result_file.read_text())
+    assert first["pending"] == ["bill_0002.json", "bill_0003.json"]
+    assert first["failures"] == [] and first["overall"]["bills"] == 1   # not counted as failures
+
+    quota_exhausted = False
+    calls.clear()
+    monkeypatch.setattr(_sys, "argv", argv + ["--resume"])
+    ev.main()
+    final = _json.loads(result_file.read_text())
+    assert calls == ["bill_0002", "bill_0003"]                          # bill 1 was not re-run
+    assert final["pending"] == [] and final["overall"]["bills"] == 3
+    assert final["overall"]["extraction_success_rate"] == 1.0
+
+
+def test_eval_resume_refuses_if_settings_changed(tmp_path, monkeypatch):
+    import json as _json
+    import sys as _sys
+    from types import SimpleNamespace
+
+    import scripts.evaluate_pipeline as ev
+    out = tmp_path / "eval" / "results"
+    out.mkdir(parents=True)
+    (out / "pipeline_groq_bm25_t.json").write_text(_json.dumps({"settings": {"prompt_sha": "old"}, "bills": [],
+                                                               "failures": []}))
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "bill_0001.json").write_text("{}")
+    monkeypatch.setattr(ev, "get_client", lambda provider: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(ev, "ROOT", tmp_path)
+    monkeypatch.setattr(_sys, "argv", ["x", "--n", "1", "--no-embed", "--data", str(data), "--tag", "t", "--resume"])
+    with pytest.raises(SystemExit, match="settings changed"):
+        ev.main()

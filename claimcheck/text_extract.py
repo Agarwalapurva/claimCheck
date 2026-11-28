@@ -28,6 +28,10 @@ WINDOWS_TESSERACT = Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe")
 # quantity, rate and amount of one item end up far apart and the LLM must re-pair them.
 OCR_CONFIG = "--psm 6"
 
+# Image clean-up steps before OCR (see claimcheck/ocr_clean.py). Chosen by
+# scripts/evaluate_ocr.py on dev scans; () = off.
+OCR_CLEAN_STEPS: tuple[str, ...] = ("grayscale", "denoise")  # dev: rows 0.956 -> 0.963, faster
+
 
 def find_tesseract() -> str | None:
     """TESSERACT_CMD in .env, else on PATH, else the default Windows install folder."""
@@ -40,8 +44,13 @@ def find_tesseract() -> str | None:
     return cmd
 
 
-def _ocr_image(image) -> str:
+def _ocr_image(image, clean_steps: tuple[str, ...] | None = None) -> str:
     import pytesseract  # imported here so digital PDFs work even without Tesseract installed
+
+    from claimcheck.ocr_clean import clean
+    steps = OCR_CLEAN_STEPS if clean_steps is None else clean_steps
+    if steps:
+        image = clean(image, steps)  # tidy the picture only; the text is still read by OCR
 
     cmd = find_tesseract()
     if not cmd:
@@ -51,20 +60,20 @@ def _ocr_image(image) -> str:
     return pytesseract.image_to_string(image, config=OCR_CONFIG)
 
 
-def _ocr_pdf_page(page: "pymupdf.Page") -> str:
+def render_page(page: "pymupdf.Page"):
     from PIL import Image
     pix = page.get_pixmap(dpi=300)  # render the page as a 300-dpi image
-    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-    return _ocr_image(image)
+    return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
 
 
-def extract_text(path: str | Path) -> ExtractedText:
+def extract_text(path: str | Path, clean_steps: tuple[str, ...] | None = None) -> ExtractedText:
+    """clean_steps: image clean-up before OCR (None = OCR_CLEAN_STEPS default, () = none)."""
     path = Path(path)
     suffix = path.suffix.lower()
 
     if suffix in IMAGE_SUFFIXES:
         from PIL import Image
-        return ExtractedText(text=_ocr_image(Image.open(path)), pages=1, ocr_pages=1)
+        return ExtractedText(text=_ocr_image(Image.open(path), clean_steps), pages=1, ocr_pages=1)
 
     if suffix != ".pdf":
         raise ValueError(f"Unsupported file type: {suffix}")
@@ -74,7 +83,7 @@ def extract_text(path: str | Path) -> ExtractedText:
         for page in doc:
             text = page.get_text("text")
             if len(text.strip()) < MIN_CHARS_PER_PAGE:
-                text = _ocr_pdf_page(page)
+                text = _ocr_image(render_page(page), clean_steps)
                 ocr_pages += 1
             texts.append(text)
         pages = len(doc)

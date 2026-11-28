@@ -10,6 +10,7 @@ Usage:
   python scripts/evaluate_pipeline.py --provider ollama    # local model (Weekend 11)
 """
 import argparse
+import hashlib
 import json
 import statistics
 import sys
@@ -21,11 +22,13 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+from claimcheck.extract import SYSTEM_PROMPT  # noqa: E402
 from claimcheck.llm import LLMUnavailableError, get_client  # noqa: E402
 from claimcheck.match import Matcher, lexical_similarity  # noqa: E402
 from claimcheck.payout import compute_payout  # noqa: E402
 from claimcheck.pipeline import run_pipeline  # noqa: E402
 from claimcheck.schemas import Bill  # noqa: E402
+from claimcheck.text_extract import OCR_CLEAN_STEPS  # noqa: E402
 
 REF = ROOT / "data" / "reference" / "irdai_non_payable_items.csv"
 HEADER_FIELDS = ["bill_number", "admission_date", "discharge_date", "room_type", "room_rent_per_day"]
@@ -171,6 +174,8 @@ def main() -> None:
     ap.add_argument("--start", type=int, default=0,
                     help="skip this many bills first (dev = bills 1-20, held-out = --start 20)")
     ap.add_argument("--tag", default="", help="suffix for the results file name")
+    ap.add_argument("--resume", action="store_true",
+                    help="keep bills already scored in this results file; run only the pending ones")
     ap.add_argument("--provider", default="groq", choices=["groq", "ollama"])
     ap.add_argument("--no-embed", action="store_true")
     ap.add_argument("--data", type=Path, default=ROOT / "data" / "synthetic")
@@ -187,8 +192,28 @@ def main() -> None:
     matcher = Matcher(REF, embedder)
     llm = get_client(args.provider)
 
+    out = ROOT / "eval" / "results"
+    out.mkdir(parents=True, exist_ok=True)
+    name = f"pipeline_{args.provider}{'_bm25' if args.no_embed else ''}{'_' + args.tag if args.tag else ''}.json"
+    settings = {"start": args.start, "n": len(files), "model": getattr(llm, "model", None),
+                "reasoning_effort": getattr(llm, "reasoning_effort", None),
+                "max_tokens": getattr(llm, "max_tokens", None),
+                "ocr_clean_steps": list(OCR_CLEAN_STEPS),
+                "prompt_sha": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:12]}
+
     rows, failures, stopped = [], [], None
+    if args.resume and (out / name).exists():
+        previous = json.loads((out / name).read_text())
+        if previous.get("settings") != settings:  # never mix two versions of the pipeline
+            sys.exit(f"Cannot resume: settings changed since the first run.\n"
+                     f"  before: {previous.get('settings')}\n  now:    {settings}")
+        rows, failures = previous["bills"], [tuple(f) for f in previous["failures"]]
+        print(f"Resuming: {len(rows)} bills already scored, {len(files) - len(rows)} to go", flush=True)
+    done = {r["file"] for r in rows}
+
     for i, jf in enumerate(files, 1):
+        if jf.name in done:
+            continue
         truth = json.loads(jf.read_text())
         meta = truth.get("_meta", {"layout": "simple", "scanned": False})
         start = time.perf_counter()
@@ -198,9 +223,9 @@ def main() -> None:
             row = score_bill(truth, pred, meta.get("sum_insured"))
             row.update(tokens=res.extraction.total_tokens, attempts=res.extraction.attempts,
                        latency_ms=(time.perf_counter() - start) * 1000, ocr_pages=res.ocr_pages)
-        except LLMUnavailableError as e:  # not the bill's fault (no network/quota/key): stop
-            stopped = f"Stopped early at {jf.name} ({len(rows)} bills scored): {e}"
-            print(f"\n{stopped}", flush=True)
+        except LLMUnavailableError as e:  # infrastructure (quota/network/key), not the bill's
+            stopped = f"Stopped early at {jf.name} ({len(rows)} bills scored): {e}"  # fault: stop,
+            print(f"\n{stopped}", flush=True)                                        # rerun later
             break
         except Exception as e:  # a failed bill counts against us, it doesn't stop the run
             row = score_bill(truth, None)
@@ -229,17 +254,17 @@ def main() -> None:
         for name, err in failures:
             print(f"   - {name}: {err}")
 
-    out = ROOT / "eval" / "results"
-    out.mkdir(parents=True, exist_ok=True)
-    name = f"pipeline_{args.provider}{'_bm25' if args.no_embed else ''}{'_' + args.tag if args.tag else ''}.json"
-    settings = {"start": args.start, "n": len(files), "model": getattr(llm, "model", None),
-                "reasoning_effort": getattr(llm, "reasoning_effort", None),
-                "max_tokens": getattr(llm, "max_tokens", None)}
+    scored = {r["file"] for r in rows}
+    pending = [f.name for f in files if f.name not in scored]  # infrastructure errors, not failures
     (out / name).write_text(json.dumps({"settings": settings, "overall": overall, "bills": rows,
-                                        "failures": failures, "stopped_early": stopped}, indent=2))
+                                        "failures": failures, "pending": pending,
+                                        "stopped_early": stopped}, indent=2))
     print(f"\n  Saved to eval/results/{name}")
-    if stopped:
-        print(f"  WARNING: {stopped}")
+    if pending:
+        print(f"  INCOMPLETE: {len(pending)} bills not scored because of infrastructure errors "
+              f"(not counted as failures).\n  Rerun them with the same command plus --resume.")
+        if stopped:
+            print(f"  {stopped}")
 
 
 if __name__ == "__main__":
