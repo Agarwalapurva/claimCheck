@@ -33,6 +33,9 @@ from claimcheck.match import load_limited_cover  # noqa: E402
 
 LIMITED_COVER = load_limited_cover()  # List I items the policy still covers up to a cap
 
+SUM_INSURED_CHOICES = [100000, 200000, 300000, 500000, 1000000]
+ICU_NAMES = ["ICU Charges", "ICU Bed Charges", "ICCU Charges", "Intensive Care Unit Charges"]
+ICU_RATE = (6000, 15000)
 ROOM_TYPES = {"General Ward": (1500, 3000), "Semi-Private": (3500, 6000),
               "Private": (6000, 10000), "Deluxe": (10000, 16000)}
 INVESTIGATIONS = [("Complete Blood Count (CBC)", 350, 600), ("Liver Function Test", 700, 1200),
@@ -47,7 +50,7 @@ PHARMACY_SHORT = {"Inj. Ceftriaxone 1g": "INJ CEFTRIAX 1GM", "Tab. Pantoprazole 
                   "IV Normal Saline 500ml": "NS 500ML IVF", "Inj. Paracetamol 1g": "INJ PCM 1G IV",
                   "Inj. Ondansetron 4mg": "INJ ONDEM 4MG", "Tab. Azithromycin 500mg": "TAB AZEE 500"}
 LAYOUTS = ["simple", "sectioned", "dated"]
-SECTION_TITLES = {"room": "ROOM & NURSING", "nursing": "ROOM & NURSING", "doctor": "PROFESSIONAL FEES",
+SECTION_TITLES = {"room": "ROOM & NURSING", "icu": "ROOM & NURSING", "nursing": "ROOM & NURSING", "doctor": "PROFESSIONAL FEES",
                   "investigation": "INVESTIGATIONS", "pharmacy": "PHARMACY", "consumable": "CONSUMABLES",
                   "procedure": "PROCEDURES / OT", "misc": "OTHER CHARGES"}
 # Payable consumables only: none of these appear on IRDAI's non-payable lists.
@@ -111,8 +114,15 @@ def make_bill(i: int, rng: random.Random, fake: Faker, non_payable: list[dict]) 
     room_type = rng.choice(list(ROOM_TYPES))
     rent = money(rng, *ROOM_TYPES[room_type])
 
-    items = [item(f"Room Rent - {room_type}", ItemCategory.ROOM, days, rent, PayableStatus.SUBJECT_TO_LIMIT),
-             item("Nursing Charges", ItemCategory.NURSING, days, money(rng, 500, 1500))]
+    # ~25% of stays of 2+ days include 1-3 ICU days, billed as their own line (category icu)
+    icu_days = rng.randint(1, min(3, days - 1)) if days >= 2 and rng.random() < 0.25 else 0
+    items = [item(f"Room Rent - {room_type}", ItemCategory.ROOM, days - icu_days, rent,
+                  PayableStatus.SUBJECT_TO_LIMIT),
+             # ICU charges already include critical care nursing (policy def. 3.29): ward days only
+             item("Nursing Charges", ItemCategory.NURSING, days - icu_days, money(rng, 500, 1500))]
+    if icu_days:
+        items.insert(1, item(rng.choice(ICU_NAMES), ItemCategory.ICU, icu_days, money(rng, *ICU_RATE),
+                             PayableStatus.SUBJECT_TO_LIMIT))
     items.append(item(f"Consultant Visit - Dr. {fake.last_name()}", ItemCategory.DOCTOR,
                       rng.randint(days, days * 2), money(rng, 800, 2000)))
     for name, lo, hi in rng.sample(INVESTIGATIONS, rng.randint(2, 5)):
@@ -139,9 +149,10 @@ def make_bill(i: int, rng: random.Random, fake: Faker, non_payable: list[dict]) 
                   else PayableStatus.NON_PAYABLE)
         items.append(item(bill_style(rng.choice(np_item["aliases"]), rng), np_item["category"], rng.randint(1, 4),
                           money(rng, 30, 400), status, np_item["canonical"]))
-    rest = items[3:]  # keep room/nursing/doctor first, shuffle the rest like real bills
+    head = 4 if icu_days else 3  # keep room/(ICU)/nursing/doctor first, shuffle the rest like real bills
+    rest = items[head:]
     rng.shuffle(rest)
-    items = items[:3] + rest
+    items = items[:head] + rest
 
     gross = round(sum(x.amount for x in items), 2)
     discount = round(gross * rng.choice([0, 0, 0.02, 0.05]), 2)
@@ -262,7 +273,9 @@ def main() -> None:
         if scanned:
             make_scanned(pdf, rng)
         data = bill.model_dump(mode="json")
-        data["_meta"] = {"layout": layout, "scanned": scanned}  # ignored by the Bill schema
+        # Sum insured for the payout evaluation; its own RNG so it never changes the bills
+        si = random.Random(args.seed * 100003 + i).choice(SUM_INSURED_CHOICES)
+        data["_meta"] = {"layout": layout, "scanned": scanned, "sum_insured": si}  # ignored by Bill
         (args.out / f"bill_{i:04d}.json").write_text(json.dumps(data, indent=2))
         counts[layout] += 1
         counts["scanned"] += scanned

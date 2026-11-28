@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, model_validator
 
 class ItemCategory(str, Enum):
     ROOM = "room"
+    ICU = "icu"            # ICU / ICCU bed charges (own daily limit in the policy)
     NURSING = "nursing"
     DOCTOR = "doctor"
     INVESTIGATION = "investigation"

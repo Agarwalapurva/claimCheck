@@ -28,7 +28,8 @@ Interpretation choices (documented because the wording leaves room):
   * The cap is compared with what was actually charged after the bill discount.
   * The proportionate ratio comes from the normal room. ICU lines are capped at the ICU limit
     but do not set the ratio.
-  * ICU lines are recognised from the description (no separate ICU category yet).
+  * ICU lines are recognised by the icu category; the words "ICU/ICCU/intensive care" are only
+    a fallback for lines the LLM labelled as room.
   * Road ambulance (cl. 4.1.1 e) is covered up to its per-hospitalisation cap even though
     List I also names "ambulance": the specific benefit clause wins (owner's decision). The
     matcher labels it subject_to_limit; all ambulance lines share the cap; no ratio applied.
@@ -101,6 +102,12 @@ def _is_room(li: LineItem) -> bool:
     return li.category == ItemCategory.ROOM
 
 
+def _is_icu(li: LineItem) -> bool:
+    # The icu category decides; the words are only a fallback when a line was read as "room".
+    return li.category == ItemCategory.ICU or (li.category == ItemCategory.ROOM
+                                               and bool(ICU_PATTERN.search(li.description)))
+
+
 def _is_ambulance(li: LineItem, policy: dict) -> bool:
     amb = policy.get("ambulance")
     return bool(amb) and li.payable_status == PayableStatus.SUBJECT_TO_LIMIT         and li.reference_item == amb["reference_item"]
@@ -146,9 +153,9 @@ def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -
     group_idx = [k for k, li in enumerate(bill.line_items)
                  if li.payable_status != PayableStatus.NON_PAYABLE and li.category.value in in_group
                  and not _is_ambulance(li, policy)
-                 and not (_is_room(li) and ICU_PATTERN.search(li.description))]
+                 and not _is_icu(li)]
     ward_days = sum(Decimal(str(li.quantity)) for k, li in enumerate(bill.line_items)
-                    if k in group_idx and _is_room(li))
+                    if k in group_idx and _is_room(li) and not _is_icu(li))
     if ward_days == 0 and group_idx:          # e.g. nursing billed but no ward room line
         ward_days = Decimal(bill.length_of_stay)
     group_billed = sum((billed_of[k] for k in group_idx), Decimal(0))
@@ -186,7 +193,7 @@ def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -
                 group = "Room rent above limit"
                 reason = (f"Room + nursing Rs {money(actual_per_day)}/day together; "
                           f"eligible Rs {room_limit}/day (all inclusive)")
-        elif _is_room(li):  # ICU / ICCU line: its own limit, does not set the ratio
+        elif _is_icu(li):  # ICU / ICCU line: its own limit, does not set the ratio
             # Compare what was actually charged (after discount) with the full daily limit.
             capped = money(icu_limit * Decimal(str(li.quantity)))
             admissible = min(billed, capped)

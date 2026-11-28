@@ -28,6 +28,7 @@ Return ONLY a JSON object with exactly these keys:
 category must be one of: {", ".join(c.value for c in ItemCategory)}.
 Rules:
 - Copy each line item's description exactly as written on the bill.
+- Use category icu for ICU / ICCU / intensive care bed charges, and room for ward or room rent.
 - Numbers must be plain numbers without commas or currency symbols.
 - Include every billed line item, in order, across ALL pages.
 - Do NOT include as items: section headings (e.g. PHARMACY), "Sub Total" rows,

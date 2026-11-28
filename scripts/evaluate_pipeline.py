@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from claimcheck.llm import LLMUnavailableError, get_client  # noqa: E402
 from claimcheck.match import Matcher, lexical_similarity  # noqa: E402
+from claimcheck.payout import compute_payout  # noqa: E402
 from claimcheck.pipeline import run_pipeline  # noqa: E402
+from claimcheck.schemas import Bill  # noqa: E402
 
 REF = ROOT / "data" / "reference" / "irdai_non_payable_items.csv"
 HEADER_FIELDS = ["bill_number", "admission_date", "discharge_date", "room_type", "room_rent_per_day"]
@@ -63,7 +65,17 @@ def align(truth_items: list[dict], pred_items: list[dict]) -> list[tuple[dict, d
     return pairs
 
 
-def score_bill(truth: dict, pred: dict | None) -> dict:
+def score_payout(truth: dict, pred: dict, sum_insured: float) -> dict:
+    """Same payout engine on the true bill and on the extracted bill: the difference is the
+    rupee cost of extraction/matching mistakes (the payout rules have their own unit tests)."""
+    expected = compute_payout(Bill.model_validate(truth), sum_insured).estimated_payout
+    got = compute_payout(Bill.model_validate(pred), sum_insured).estimated_payout
+    err = abs(float(got - expected))
+    return {"payout_expected": float(expected), "payout_got": float(got), "payout_abs_error": err,
+            "payout_exact": int(err < 0.01)}
+
+
+def score_bill(truth: dict, pred: dict | None, sum_insured: float | None = None) -> dict:
     s = {"truth_items": len(truth["line_items"])}
     if pred is None:
         s.update(failed=1, pred_items=0, matched=0)
@@ -86,6 +98,8 @@ def score_bill(truth: dict, pred: dict | None) -> dict:
     s["totals_exact"] = sum(same_number(truth[f], pred[f]) for f in TOTAL_FIELDS)
     s["bill_perfect"] = int(s["matched"] == s["truth_items"] == s["pred_items"]
                             and s["amount_exact"] == s["matched"] and s["totals_exact"] == 3)
+    if sum_insured:
+        s.update(score_payout(truth, pred, sum_insured))
     return s
 
 
@@ -117,7 +131,16 @@ def summarise(rows: list[dict]) -> dict:
         "non_payable_recall": rc,
         "non_payable_f1": 2 * p * rc / (p + rc) if p + rc else 0.0,
     }
-    lat = sorted(r["latency_ms"] for r in ok)
+    paid = [r for r in ok if "payout_exact" in r]
+    if paid:
+        expected_total = sum(r["payout_expected"] for r in paid)
+        out["payout_bills"] = len(paid)
+        out["payout_exact"] = sum(r["payout_exact"] for r in paid) / len(paid)  # to the paisa
+        out["payout_mean_abs_error_rs"] = sum(r["payout_abs_error"] for r in paid) / len(paid)
+        out["payout_max_abs_error_rs"] = max(r["payout_abs_error"] for r in paid)
+        out["payout_error_pct_of_total"] = (100 * sum(r["payout_abs_error"] for r in paid) / expected_total
+                                            if expected_total else 0.0)
+    lat = sorted(r["latency_ms"] for r in ok if "latency_ms" in r)
     if lat:
         out["latency_p50_ms"] = statistics.median(lat)
         out["latency_p95_ms"] = lat[min(len(lat) - 1, int(round(0.95 * (len(lat) - 1))))]
@@ -128,7 +151,8 @@ def summarise(rows: list[dict]) -> dict:
 
 def print_table(title: str, groups: dict[str, list[dict]]) -> None:
     keys = ["bills", "extraction_success_rate", "item_recall", "item_precision", "amount_exact",
-            "category_exact", "totals_exact", "bills_fully_correct", "non_payable_f1"]
+            "category_exact", "totals_exact", "bills_fully_correct", "non_payable_f1",
+            "payout_exact", "payout_mean_abs_error_rs"]
     names = list(groups)
     summ = {g: summarise(rows) for g, rows in groups.items() if rows}
     print(f"\n== {title} ==")
@@ -171,7 +195,7 @@ def main() -> None:
         try:
             res = run_pipeline(jf.with_suffix(".pdf"), llm, matcher)
             pred = res.extraction.bill.model_dump(mode="json")
-            row = score_bill(truth, pred)
+            row = score_bill(truth, pred, meta.get("sum_insured"))
             row.update(tokens=res.extraction.total_tokens, attempts=res.extraction.attempts,
                        latency_ms=(time.perf_counter() - start) * 1000, ocr_pages=res.ocr_pages)
         except LLMUnavailableError as e:  # not the bill's fault (no network/quota/key): stop

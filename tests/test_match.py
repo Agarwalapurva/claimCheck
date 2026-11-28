@@ -69,3 +69,7 @@ def test_road_ambulance_is_covered_with_limit_not_rejected(matcher, desc):
     m = matcher.match(desc, "misc")
     assert m.status == PayableStatus.SUBJECT_TO_LIMIT
     assert m.reference_item == "ambulance" and "4.1.1 e" in m.reason
+
+
+def test_icu_category_is_subject_to_limit(matcher):
+    assert matcher.match("ICU Bed Charges", "icu").status == PayableStatus.SUBJECT_TO_LIMIT

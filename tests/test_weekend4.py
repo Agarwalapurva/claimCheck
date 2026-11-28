@@ -161,3 +161,22 @@ def test_groq_quota_exhausted_becomes_unavailable(monkeypatch):
     monkeypatch.setattr("claimcheck.llm.time.sleep", lambda s: None)
     with pytest.raises(LLMUnavailableError):
         CannedGroq(httpx.Response(429, headers={"retry-after": "1"}, text="TPD")).complete_json("s", "u")
+
+
+def test_payout_scoring_exact_when_extraction_is_perfect(bill):
+    t = truth_dict(bill)
+    row = score_bill(t, copy.deepcopy(t), sum_insured=300000)
+    assert row["payout_exact"] == 1 and row["payout_abs_error"] == 0
+    s = summarise([{**row, "latency_ms": 1, "tokens": 1, "attempts": 1}])
+    assert s["payout_exact"] == 1.0 and s["payout_mean_abs_error_rs"] == 0
+
+
+def test_payout_scoring_measures_rupee_cost_of_a_missed_non_payable(bill):
+    """If the matcher misses a non-payable item, the estimate pays it: the error is visible in rupees."""
+    t = truth_dict(bill)
+    pred = copy.deepcopy(t)
+    k = next(i for i, li in enumerate(pred["line_items"]) if li["payable_status"] == "non_payable")
+    pred["line_items"][k]["payable_status"] = "payable"
+    row = score_bill(t, pred, sum_insured=1000000)
+    assert row["payout_exact"] == 0 and row["payout_abs_error"] > 0
+    assert row["payout_got"] > row["payout_expected"]   # we would over-promise the patient

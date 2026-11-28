@@ -55,3 +55,20 @@ def test_doc_types_registry():
     types = load_doc_types()
     assert get_doc_type("health_bill").status == "active"
     assert "offer_letter" in types
+
+
+def test_some_bills_have_icu_days_with_ward_nursing_only():
+    import random as _r
+    from faker import Faker as _F
+    from scripts.generate_bills import load_non_payable, make_bill
+    nonpay = load_non_payable(ROOT / "data" / "reference" / "irdai_non_payable_items.csv")
+    _F.seed(9)
+    fake, rng = _F("en_IN"), _r.Random(9)
+    bills = [make_bill(i, rng, fake, nonpay) for i in range(60)]
+    with_icu = [b for b in bills if any(li.category.value == "icu" for li in b.line_items)]
+    assert 5 <= len(with_icu) <= 30                     # roughly a quarter of multi-day stays
+    for b in with_icu:
+        cat = {li.category.value: li for li in b.line_items}
+        assert cat["room"].quantity + cat["icu"].quantity == b.length_of_stay
+        assert cat["nursing"].quantity == cat["room"].quantity  # ICU includes critical care nursing
+        assert cat["icu"].payable_status.value == "subject_to_limit"

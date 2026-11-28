@@ -270,3 +270,17 @@ def test_ambulance_cap_comes_from_the_policy_file():
     r = compute_payout(make([line("Room Rent", C.ROOM, 1, 2000), ambulance("Ambulance Charges", 1500)]),
                        300000, policy)
     assert r.items[1].admissible == D("500.00")
+
+
+def test_icu_category_uses_icu_limit_without_icu_in_the_name():
+    # The category decides, not the words: "Critical Care Bed" has no 'ICU' in it
+    r = compute_payout(make([line("Room Rent", C.ROOM, 1, 2000),
+                             line("Critical Care Bed", C.ICU, 2, 12000, S.SUBJECT_TO_LIMIT)], days=3), 300000)
+    assert r.eligible_icu_per_day == D("10000.00")            # min(5% of 3L = 15,000, 10,000)
+    assert r.items[1].admissible == D("20000.00") and r.items[1].group == "ICU above limit"
+    assert r.proportion_ratio == 1                             # ICU never sets the ratio
+
+
+def test_icu_words_still_work_as_fallback_for_room_category():
+    r = compute_payout(make([line("ICCU Charges", C.ROOM, 1, 12000), line("Doctor", C.DOCTOR, 1, 1000)]), 300000)
+    assert r.items[0].admissible == D("10000.00") and r.proportion_ratio == 1

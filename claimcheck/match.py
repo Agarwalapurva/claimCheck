@@ -199,6 +199,9 @@ class Matcher:
         if ItemCategory(category) == ItemCategory.ROOM:
             return MatchResult(PayableStatus.SUBJECT_TO_LIMIT, None,
                                "Room rent: payable up to the policy's daily room limit")
+        if ItemCategory(category) == ItemCategory.ICU:
+            return MatchResult(PayableStatus.SUBJECT_TO_LIMIT, None,
+                               "ICU charges: payable up to the policy's daily ICU limit")
 
         # 1) two independent rankings
         bm25_rank = self._rank(self.bm25.scores(tokens(description)))
