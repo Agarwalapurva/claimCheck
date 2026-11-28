@@ -25,10 +25,16 @@ Return ONLY a JSON object with exactly these keys:
   room_type (string), room_rent_per_day (number),
   line_items (list of objects with: description, category, quantity, rate, amount),
   gross_total (number), discount (number, 0 if none), net_payable (number).
-category must be one of: {", ".join(c.value for c in ItemCategory)}.
+category must be one of: {", ".join(c.value for c in ItemCategory)}. Meanings:
+  room = ward / room rent; icu = ICU / ICCU / intensive care bed charges;
+  nursing = nursing charges; doctor = consultant, surgeon, specialist or visit fees;
+  investigation = lab tests, imaging, ECG and other diagnostics;
+  pharmacy = medicines and drugs of any form: tablets, capsules, injections, syrups and
+    IV fluids (e.g. NS / normal saline, RL, DNS, IVF);
+  consumable = disposable supplies and kits: syringes, gloves, gauze, cannula, infusion sets;
+  procedure = surgery, OT, procedures and therapies; misc = anything else.
 Rules:
 - Copy each line item's description exactly as written on the bill.
-- Use category icu for ICU / ICCU / intensive care bed charges, and room for ward or room rent.
 - Numbers must be plain numbers without commas or currency symbols.
 - Include every billed line item, in order, across ALL pages.
 - Do NOT include as items: section headings (e.g. PHARMACY), "Sub Total" rows,
