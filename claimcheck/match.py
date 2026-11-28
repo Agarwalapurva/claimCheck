@@ -159,10 +159,21 @@ def load_config(path: Path = ROOT / "configs" / "matching.yaml") -> dict:
     return yaml.safe_load(path.read_text())
 
 
+def load_limited_cover(path: Path = ROOT / "data" / "reference" / "arogya_sanjeevani_limits.yaml") -> dict:
+    """IRDAI list items that the policy still covers up to a cap, because a specific benefit
+    clause overrides Annexure A. Returns {canonical_item: reason}. Today: road ambulance."""
+    amb = (yaml.safe_load(path.read_text()) or {}).get("ambulance")
+    if not amb:
+        return {}
+    return {amb["reference_item"]: f"Road ambulance: covered up to a limit per hospitalisation "
+                                   f"(policy cl. {amb['clause']} overrides List I)"}
+
+
 class Matcher:
     def __init__(self, reference_csv: Path, embedder: Embedder | None = None,
-                 config: dict | None = None):
+                 config: dict | None = None, limited_cover: dict | None = None):
         cfg = config or load_config()
+        self.limited_cover = load_limited_cover() if limited_cover is None else limited_cover
         self.lexical_threshold = cfg["lexical_threshold"]
         self.semantic_threshold = cfg["semantic_threshold"]
         self.rrf_k = cfg.get("rrf_k", 60)
@@ -214,6 +225,9 @@ class Matcher:
         # 4) absolute yes/no decision on that candidate
         item = self.doc_item[best]
         if lexical >= self.lexical_threshold or semantic >= self.semantic_threshold:
+            if item.canonical in self.limited_cover:  # e.g. road ambulance: capped, not rejected
+                return MatchResult(PayableStatus.SUBJECT_TO_LIMIT, item.canonical,
+                                   self.limited_cover[item.canonical], lexical, semantic, item.canonical)
             return MatchResult(PayableStatus.NON_PAYABLE, item.canonical, item.reason,
                                lexical, semantic, item.canonical)
         return MatchResult(PayableStatus.PAYABLE, None, "Not on IRDAI non-payable lists",

@@ -21,7 +21,7 @@ def matcher():
     ("LS BELT", "lumbo sacral belt"),
     ("Admission Kit", "admission kit"),          # List II
     ("Cotton Roll", "cotton"),                   # List III
-    ("Ambulance Chrgs", "ambulance"),            # bill abbreviation of 'charges'
+    ("Ambulance Collar", "ambulance collar"),    # a different List I item: still not covered
 ])
 def test_non_payable_items_are_found(matcher, desc, expected):
     m = matcher.match(desc, "consumable")
@@ -60,3 +60,12 @@ def test_hybrid_path_runs_with_an_embedder():
     m = Matcher(REF, embedder=FakeEmbedder()).match("Surgical Gloves", "consumable")
     assert m.status == PayableStatus.NON_PAYABLE and m.reference_item == "gloves"
     assert 0 < m.semantic <= 1
+
+
+@pytest.mark.parametrize("desc", ["Ambulance Chrgs", "AMBULANCE CHARGES", "Road Ambulance"])
+def test_road_ambulance_is_covered_with_limit_not_rejected(matcher, desc):
+    """List I names 'ambulance', but policy cl. 4.1.1(e) covers road ambulance up to a cap:
+    the specific clause wins, so the line is subject to limit."""
+    m = matcher.match(desc, "misc")
+    assert m.status == PayableStatus.SUBJECT_TO_LIMIT
+    assert m.reference_item == "ambulance" and "4.1.1 e" in m.reason

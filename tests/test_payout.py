@@ -229,5 +229,44 @@ def test_policy_file_matches_2024_25_wording():
     assert p["co_payment_pct"] == 5
     assert p["proportionate_deduction"]["exempt_categories"] == ["pharmacy"]  # "cost of medicines"
     assert p["sub_limits"]["cataract"]["max_per_eye_per_policy_year"] == 40000
-    assert p["ambulance_max_per_hospitalisation"] == 2000
+    assert p["ambulance"]["max_per_hospitalisation"] == 2000 and p["ambulance"]["clause"] == "4.1.1 e"
     assert any("NIAHLIP25044V022425" in s["name"] for s in p["sources"])
+
+
+
+def ambulance(desc, amount):
+    return line(desc, C.MISC, 1, amount, S.SUBJECT_TO_LIMIT, "ambulance")
+
+
+def test_ambulance_under_cap_is_paid_in_full():
+    r = compute_payout(make([line("Room Rent", C.ROOM, 1, 2000), ambulance("Ambulance Charges", 1500)]), 300000)
+    assert r.items[1].admissible == D("1500.00") and r.items[1].reason == ""
+
+
+def test_ambulance_over_cap_is_paid_up_to_2000():
+    r = compute_payout(make([line("Room Rent", C.ROOM, 1, 2000), ambulance("Ambulance Charges", 3000)]), 300000)
+    assert r.items[1].admissible == D("2000.00")
+    assert r.deductions_by_reason["Ambulance above limit"] == D("1000.00")
+
+
+def test_several_ambulance_lines_share_one_cap():
+    # 1,500 + 1,500 = 3,000 -> capped at 2,000 for the whole hospitalisation, split 1,000 / 1,000
+    r = compute_payout(make([line("Room Rent", C.ROOM, 1, 2000), ambulance("Ambulance - pickup", 1500),
+                             ambulance("Ambulance - drop", 1500)]), 300000)
+    assert [i.admissible for i in r.items[1:]] == [D("1000.00"), D("1000.00")]
+
+
+def test_ambulance_gets_no_proportionate_ratio_and_is_not_room_rent():
+    # SI 50,000: room limit 1,000/day; room 2,000 -> ratio 0.5. Ambulance 1,800 is NOT halved,
+    # and is NOT capped at the room limit even though its status is subject_to_limit.
+    r = compute_payout(make([line("Room Rent", C.ROOM, 1, 2000), ambulance("Ambulance Charges", 1800)]), 50000)
+    assert r.proportion_ratio == D("0.5")
+    assert r.items[1].admissible == D("1800.00")
+
+
+def test_ambulance_cap_comes_from_the_policy_file():
+    policy = copy.deepcopy(load_policy())
+    policy["ambulance"]["max_per_hospitalisation"] = 500
+    r = compute_payout(make([line("Room Rent", C.ROOM, 1, 2000), ambulance("Ambulance Charges", 1500)]),
+                       300000, policy)
+    assert r.items[1].admissible == D("500.00")

@@ -47,9 +47,12 @@ sub_limits:
   ayush_pct_of_sum_insured: 100
 
 # Road ambulance: "subject to a maximum of Rs.2000/- per hospitalisation" (NIA cl. 4.1.1 e).
-# NOT applied in code yet: Annexure A List I item 67 also lists "AMBULANCE" as not covered,
-# so the wording conflicts with itself (see HANDOFF.md, known issues).
-ambulance_max_per_hospitalisation: 2000
+# Annexure A List I item 67 also lists "AMBULANCE" as not covered. The owner decided the specific
+# benefit clause wins: lines matching that List I item are covered up to this cap, not rejected.
+ambulance:
+  max_per_hospitalisation: 2000
+  reference_item: ambulance          # the List I row (canonical_item in the CSV) this clause overrides
+  clause: "4.1.1 e"
 
 pre_hospitalisation_days: 30
 post_hospitalisation_days: 60
@@ -59,6 +62,6 @@ report_caveats:
   - Estimate only, not a claim decision. Your insurer's policy wording and schedule decide the claim.
   - Proportionate deduction assumes the hospital charges differently by room category. If it does not (no differential billing), ask the insurer to waive the deduction.
   - Some insurers and IRDAI guidance may also exempt ICU charges, diagnostics, implants and medical devices from proportionate deduction; this estimate exempts only medicines, as the policy wording says. Ask your insurer.
-  - Not included yet - sub-limits (cataract, modern treatments), ambulance, cumulative bonus, and pre/post-hospitalisation expenses.
+  - Not included yet - sub-limits (cataract, modern treatments), cumulative bonus, and pre/post-hospitalisation expenses.
 
 non_payable_items_file: data/reference/irdai_non_payable_items.csv   # Annexure A, Lists I-IV

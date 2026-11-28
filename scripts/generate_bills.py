@@ -29,6 +29,9 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from claimcheck.schemas import Bill, ItemCategory, LineItem, PayableStatus  # noqa: E402
+from claimcheck.match import load_limited_cover  # noqa: E402
+
+LIMITED_COVER = load_limited_cover()  # List I items the policy still covers up to a cap
 
 ROOM_TYPES = {"General Ward": (1500, 3000), "Semi-Private": (3500, 6000),
               "Private": (6000, 10000), "Deluxe": (10000, 16000)}
@@ -130,8 +133,12 @@ def make_bill(i: int, rng: random.Random, fake: Faker, non_payable: list[dict]) 
         for name, lo, hi in PROCEDURES:
             items.append(item(name, ItemCategory.PROCEDURE, 1, money(rng, lo, hi)))
     for np_item in rng.sample(non_payable, rng.randint(2, 5)):
+        # Answer key follows the policy: a List I item covered by a specific clause (road
+        # ambulance) is "subject to limit", not "non-payable". Same random draws as before.
+        status = (PayableStatus.SUBJECT_TO_LIMIT if np_item["canonical"] in LIMITED_COVER
+                  else PayableStatus.NON_PAYABLE)
         items.append(item(bill_style(rng.choice(np_item["aliases"]), rng), np_item["category"], rng.randint(1, 4),
-                          money(rng, 30, 400), PayableStatus.NON_PAYABLE, np_item["canonical"]))
+                          money(rng, 30, 400), status, np_item["canonical"]))
     rest = items[3:]  # keep room/nursing/doctor first, shuffle the rest like real bills
     rng.shuffle(rest)
     items = items[:3] + rest

@@ -29,9 +29,11 @@ Interpretation choices (documented because the wording leaves room):
   * The proportionate ratio comes from the normal room. ICU lines are capped at the ICU limit
     but do not set the ratio.
   * ICU lines are recognised from the description (no separate ICU category yet).
-  * Not handled in v1: sub-limits (cataract, modern treatments), road ambulance (Rs 2,000;
-    the wording also lists "ambulance" as non-payable), cumulative bonus on top of the
-    sum insured, pre/post-hospitalisation.
+  * Road ambulance (cl. 4.1.1 e) is covered up to its per-hospitalisation cap even though
+    List I also names "ambulance": the specific benefit clause wins (owner's decision). The
+    matcher labels it subject_to_limit; all ambulance lines share the cap; no ratio applied.
+  * Not handled in v1: sub-limits (cataract, modern treatments), cumulative bonus on top of
+    the sum insured, pre/post-hospitalisation.
 
 Money is Decimal, rounded to paise, so totals add up exactly (floats would drift).
 """
@@ -95,7 +97,13 @@ class PayoutResult:
 
 
 def _is_room(li: LineItem) -> bool:
-    return li.category == ItemCategory.ROOM or li.payable_status == PayableStatus.SUBJECT_TO_LIMIT
+    # Category only: "subject_to_limit" is also used for other capped items (road ambulance).
+    return li.category == ItemCategory.ROOM
+
+
+def _is_ambulance(li: LineItem, policy: dict) -> bool:
+    amb = policy.get("ambulance")
+    return bool(amb) and li.payable_status == PayableStatus.SUBJECT_TO_LIMIT         and li.reference_item == amb["reference_item"]
 
 
 def _daily_limit(rule: dict, sum_insured: Decimal) -> Decimal:
@@ -137,6 +145,7 @@ def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -
     in_group = set(policy["room_rent"].get("includes_categories", ["room"]))
     group_idx = [k for k, li in enumerate(bill.line_items)
                  if li.payable_status != PayableStatus.NON_PAYABLE and li.category.value in in_group
+                 and not _is_ambulance(li, policy)
                  and not (_is_room(li) and ICU_PATTERN.search(li.description))]
     ward_days = sum(Decimal(str(li.quantity)) for k, li in enumerate(bill.line_items)
                     if k in group_idx and _is_room(li))
@@ -146,6 +155,12 @@ def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -
     group_cap = room_limit * ward_days
     group_admissible = min(group_billed, group_cap)
     group_share = _split(group_admissible, [billed_of[k] for k in group_idx])  # pro-rata, exact
+
+    # 3b. Road ambulance (cl. 4.1.1 e): all ambulance lines together capped per hospitalisation.
+    amb_idx = [k for k, li in enumerate(bill.line_items) if _is_ambulance(li, policy)]
+    amb_cap = money(policy["ambulance"]["max_per_hospitalisation"]) if amb_idx else Decimal(0)
+    amb_billed = sum((billed_of[k] for k in amb_idx), Decimal(0))
+    amb_share = _split(min(amb_billed, amb_cap), [billed_of[k] for k in amb_idx])
 
     # 4 (prepared). Ratio = eligible daily limit / actual daily (room + nursing) charge.
     actual_per_day = group_billed / ward_days if ward_days else Decimal(0)
@@ -160,6 +175,11 @@ def compute_payout(bill: Bill, sum_insured: float, policy: dict | None = None) -
             admissible = Decimal(0)
             group = "Non-payable items"
             reason = f"On IRDAI non-payable list: {li.reference_item or li.description}"
+        elif k in amb_idx:  # fixed cap of its own; not room-dependent, so no proportionate ratio
+            admissible = amb_share[amb_idx.index(k)]
+            if admissible < billed:
+                group = "Ambulance above limit"
+                reason = f"Road ambulance Rs {amb_billed} in total; covered up to Rs {amb_cap} per hospitalisation"
         elif k in group_idx:
             admissible = group_share[group_idx.index(k)]
             if admissible < billed:

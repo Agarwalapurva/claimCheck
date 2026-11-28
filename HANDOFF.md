@@ -259,8 +259,11 @@ Policy re-check (2026-11-28, New India UIN NIAHLIP25044V022425, see `data/refere
 - Proportionate deduction exempts **medicines only** per the wording (owner chose to follow the
   wording). ICU/diagnostics/implants/devices exemptions and the "no differential billing" rule
   are unverified in primary text, so they are `report_caveats` in the YAML, printed with every estimate.
-- **Ambulance conflict:** cl. 4.1.1(e) covers road ambulance up to Rs 2,000, but List I item 67
-  lists "AMBULANCE" as not covered. Matcher still marks ambulance non-payable; owner to decide.
+- **Ambulance conflict (resolved 28 Nov):** cl. 4.1.1(e) covers road ambulance up to Rs 2,000,
+  but List I item 67 lists "AMBULANCE". Owner decided the specific clause wins: the matcher labels
+  lines matching List I "ambulance" as `subject_to_limit` (override read from the policy YAML),
+  payout caps all ambulance lines together at Rs 2,000 with no ratio, and the generator's answer
+  key follows the same rule (bills 3, 21, 30 relabelled; bill content unchanged).
 - Payout cap ignores cumulative bonus; sub-limits not applied.
 
 Known weaknesses:
@@ -309,8 +312,8 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 - Exemptions = medicines only (policy wording); other possible exemptions are report caveats.
 - Sub-limits, cumulative bonus, pre/post-hospitalisation not in v1.
 
-Agreed order of next tasks (one at a time, plan first): **road ambulance covered up to Rs 2,000
-per hospitalisation (specific clause 4.1.1 e wins over List I)** -> ICU category + payout section
+Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
+(consider an `ambulance` category at the same time) + payout section
 in the evaluation -> image clean-up before OCR (measure before/after on bills 21–50; count
 429/network errors separately and rerun them; never guess digits).
 Scanned-bill extraction (43% fully correct) is the main quality gap.
