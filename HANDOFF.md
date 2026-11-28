@@ -337,6 +337,29 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 - **Next (needs Groq quota): full dev 1–20 then held-out 21–50 LLM runs with final settings**
   (OCR change means earlier dev numbers on this bill set are not comparable for scans).
 
+**RAG retrieval, steps 1-4 (28 Nov), no LLM tokens:**
+- `claimcheck/clauses.py`: rule-based splitter (ordered sections, list-continuation rule,
+  "Note:" clauses, one clause per Annexure A item; stops at Annexure B). New India wording:
+  283 clauses, Annexure A 68/37/23/18 = official. PDF + parsed clauses live in
+  `data/private/` (git-ignored); rebuild with `python scripts/build_clauses.py data/private/policies/<pdf>`.
+- `claimcheck/policy_search.py`: BM25 + embeddings + RRF, reusing the matcher's tokeniser.
+- `claimcheck/citations.py`: clause must exist AND quote (>= 3 words) must appear in it, else
+  "Not found in policy wording".
+- `data/reference/policy_questions.yaml`: 34 labelled questions (17 dev / 17 held-out),
+  labelled by Claude, **owner to review the labels**.
+- **Baseline (untuned), `scripts/evaluate_rag.py`:** BM25 dev R@1 0.647 R@3 0.706 MRR 0.718,
+  held-out R@3 0.882 MRR 0.743; hybrid dev R@3 0.765 MRR 0.739, held-out R@1 0.706 R@3 0.882
+  MRR 0.801. Dev misses: room-rent limit question ranks 3.51 (definition) above 4.1; ambulance
+  ranks List I #67 above 4.1.1 (the known wording conflict); pre-hospitalisation question finds
+  claim-procedure clauses; "phone calls" misses "TELEPHONE CHARGES" (synonym).
+- **Next for RAG:** tune on dev misses (e.g. a cross-encoder reranker, title boosting), then
+  report held-out once; then step 5 (LLM explanation from retrieved clause + citation check).
+
+**To resume tomorrow (needs Groq quota; laptop must stay awake while it runs):**
+1. `python scripts/evaluate_pipeline.py --n 20 --tag dev_final --resume` (2 done, 18 pending)
+2. `python scripts/evaluate_pipeline.py --start 20 --n 30 --tag heldout_final` (+ `--resume` if it stops)
+3. Then: Task 3 explanation + quiz (owed), RAG tuning.
+
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section
 in the evaluation -> image clean-up before OCR (measure before/after on bills 21â€“50; count

@@ -1,0 +1,64 @@
+Loading embedding model...
+Resuming: 2 bills already scored, 18 to go
+
+Stopped early at bill_0003.json (2 bills scored): Groq rate limit: {"error":{"message":"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01k4asydffed69t31zecdyqja7` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 199355, Requested 2377. Please try again in 12m28.223999999s. Need more tokens? Upgrade to Dev Tier today at h
+
+== Overall ==
+  bills                      2
+  extraction_success_rate    1.000
+  item_recall                1.000
+  item_precision             1.000
+  description_exact          1.000
+  quantity_exact             1.000
+  rate_exact                 1.000
+  amount_exact               1.000
+  category_exact             0.956
+  header_fields_exact        1.000
+  totals_exact               1.000
+  bills_fully_correct        1.000
+  status_accuracy            1.000
+  non_payable_precision      1.000
+  non_payable_recall         1.000
+  non_payable_f1             1.000
+  payout_bills               2
+  payout_exact               1.000
+  payout_mean_abs_error_rs   0.000
+  payout_max_abs_error_rs    0.000
+  payout_error_pct_of_total  0.000
+  latency_p50_ms             28002.296
+  latency_p95_ms             29344.285
+  avg_tokens_per_bill        2965.000
+  avg_llm_attempts           1.000
+
+== By layout ==
+  metric                          simple   sectioned       dated
+  bills                                1           -           1
+  extraction_success_rate          1.000           -       1.000
+  item_recall                      1.000           -       1.000
+  item_precision                   1.000           -       1.000
+  amount_exact                     1.000           -       1.000
+  category_exact                   0.957           -       0.956
+  totals_exact                     1.000           -       1.000
+  bills_fully_correct              1.000           -       1.000
+  non_payable_f1                   1.000           -       1.000
+  payout_exact                     1.000           -       1.000
+  payout_mean_abs_error_rs         0.000           -       0.000
+
+== Digital vs scanned ==
+  metric                         digital     scanned
+  bills                                2           -
+  extraction_success_rate          1.000           -
+  item_recall                      1.000           -
+  item_precision                   1.000           -
+  amount_exact                     1.000           -
+  category_exact                   0.956           -
+  totals_exact                     1.000           -
+  bills_fully_correct              1.000           -
+  non_payable_f1                   1.000           -
+  payout_exact                     1.000           -
+  payout_mean_abs_error_rs         0.000           -
+
+  Saved to eval/results/pipeline_groq_dev_final.json
+  INCOMPLETE: 18 bills not scored because of infrastructure errors (not counted as failures).
+  Rerun them with the same command plus --resume.
+  Stopped early at bill_0003.json (2 bills scored): Groq rate limit: {"error":{"message":"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01k4asydffed69t31zecdyqja7` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 199355, Requested 2377. Please try again in 12m28.223999999s. Need more tokens? Upgrade to Dev Tier today at h
