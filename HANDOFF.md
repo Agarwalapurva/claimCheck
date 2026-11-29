@@ -383,6 +383,15 @@ matcher labels changed, Rs 1,399) = run-to-run variance, not the check.
 **Next:** `python scripts/evaluate_pipeline.py --n 20 --tag dev_days --resume`, then held-out once:
 `python scripts/evaluate_pipeline.py --start 20 --n 30 --tag heldout_days` (does it catch bill 22?).
 
+**RAG tuning (29 Nov), no LLM tokens, chosen on 17 dev questions, reported once on 17 held-out:**
+- Tried: title boost x2 (worse: dev R@1 0.647 -> 0.588, dropped); cross-encoder reranker
+  `Xenova/ms-marco-MiniLM-L-6-v2` over the fused top 10 (dev R@3 0.765 -> 0.882, kept);
+  reranking top 20 (no gain, twice the work, dropped).
+- Held-out: hybrid R@1 0.706 / R@3 0.882 / MRR 0.801 -> **hybrid + rerank R@1 0.765 / R@3 0.941 /
+  R@5 1.000 / MRR 0.858**. Small set: one question = 5.9 points.
+- Remaining dev misses are vocabulary gaps the reranker cannot fix (it only re-orders what was
+  retrieved): "before I was admitted" vs "pre-hospitalisation", "phone" vs "telephone".
+
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section
 in the evaluation -> image clean-up before OCR (measure before/after on bills 21–50; count

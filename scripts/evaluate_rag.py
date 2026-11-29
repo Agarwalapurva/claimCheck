@@ -45,6 +45,8 @@ def main() -> None:
     ap.add_argument("--clauses", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--no-embed", action="store_true")
     ap.add_argument("--show-misses", action="store_true")
+    ap.add_argument("--heldout", action="store_true",
+                    help="also score held-out questions (only once, after choosing on dev)")
     args = ap.parse_args()
     if not args.clauses.exists():
         sys.exit(f"No parsed clauses at {args.clauses}. Run scripts/build_clauses.py first.")
@@ -55,19 +57,24 @@ def main() -> None:
     if bad:
         sys.exit(f"Gold clause IDs not in the parsed wording: {bad}")
 
+    # Tried on dev and dropped: title_weight=2 (R@1 0.647 -> 0.588), rerank_top=20 (same R@3,
+    # MRR +0.002, twice the reranking work). Chosen on dev: hybrid + reranker over the top 10.
     configs = {"bm25": ClauseSearcher(clauses)}
     if not args.no_embed:
         from claimcheck.match import FastEmbedder
-        configs["hybrid"] = ClauseSearcher(clauses, FastEmbedder())
+        from claimcheck.policy_search import FastReranker
+        emb = FastEmbedder()
+        configs["hybrid"] = ClauseSearcher(clauses, emb)
+        configs["hybrid+rerank (chosen)"] = ClauseSearcher(clauses, emb, reranker=FastReranker())
 
     results = {}
     print(f"{len(clauses)} clauses, {len(questions)} questions\n")
-    print(f"  {'config':8s} {'split':8s} {'n':>3s} {'R@1':>6s} {'R@3':>6s} {'R@5':>6s} {'MRR':>6s}")
+    print(f"  {'config':21s} {'split':8s} {'n':>3s} {'R@1':>6s} {'R@3':>6s} {'R@5':>6s} {'MRR':>6s}")
     for name, searcher in configs.items():
-        for split in ("dev", "heldout"):
+        for split in (("dev", "heldout") if args.heldout else ("dev",)):
             r = score(searcher, [q for q in questions if q["split"] == split])
             results[f"{name}/{split}"] = r
-            print(f"  {name:8s} {split:8s} {r['questions']:3d} {r['recall@1']:6.3f} {r['recall@3']:6.3f}"
+            print(f"  {name:21s} {split:8s} {r['questions']:3d} {r['recall@1']:6.3f} {r['recall@3']:6.3f}"
                   f" {r['recall@5']:6.3f} {r['mrr']:6.3f}")
             if args.show_misses and split == "dev":   # only look at dev mistakes when tuning
                 for m in r["misses"]:

@@ -441,5 +441,5 @@
     "bill_0019.json",
     "bill_0020.json"
   ],
-  "stopped_early": "Stopped early at bill_0014.json (13 bills scored): Groq rate limit: {\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01k4asydffed69t31zecdyqja7` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 196593, Requested 4435. Please try again in 7m24.095999999s. Need more tokens? Upgrade to Dev Tier today at ht"
+  "stopped_early": "Stopped early at bill_0014.json (13 bills scored): Groq rate limit: {\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01k4asydffed69t31zecdyqja7` service tier `on_demand` on tokens per day (TPD): Limit 200000, Used 196367, Requested 4435. Please try again in 5m46.464s. Need more tokens? Upgrade to Dev Tier today at https://"
 }

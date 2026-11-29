@@ -99,3 +99,19 @@ def test_citation_passes_only_for_text_really_in_that_clause():
     too_short = check_citation(c, "4.1 Note", "medicines")
     for bad in (wrong_clause, invented, missing, too_short):
         assert not bad.ok and bad.display == NOT_FOUND
+
+
+class FakeReranker:
+    """Scores a clause by how many query words it contains, plus a bonus for '%' (a limit)."""
+    def score(self, query, docs):
+        q = set(query.lower().split())
+        return [len(q & set(d.lower().split())) + (5 if "%" in d else 0) for d in docs]
+
+
+def test_reranker_reorders_the_top_candidates():
+    plain = ClauseSearcher(clauses())
+    reranked = ClauseSearcher(clauses(), reranker=FakeReranker())
+    query = "room rent limit"
+    assert plain.search(query, k=1)[0].clause.id == "3.1"                 # the definition wins on words
+    assert reranked.search(query, k=1)[0].clause.id == "4.1"              # the reranker prefers the limit
+    assert {h.clause.id for h in reranked.search(query, k=3)} <= {c.id for c in clauses()}
