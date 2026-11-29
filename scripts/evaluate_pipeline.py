@@ -143,6 +143,16 @@ def summarise(rows: list[dict]) -> dict:
         out["payout_max_abs_error_rs"] = max(r["payout_abs_error"] for r in paid)
         out["payout_error_pct_of_total"] = (100 * sum(r["payout_abs_error"] for r in paid) / expected_total
                                             if expected_total else 0.0)
+    checked = [r for r in ok if "days_flag" in r]
+    if checked:  # bed-days check: how often it re-asks / warns, and whether warnings are useful
+        out["days_reread_rate"] = sum(r["days_rechecked"] for r in checked) / len(checked)
+        out["days_warning_rate"] = sum(r["days_flag"] for r in checked) / len(checked)
+        flagged = [r for r in checked if r["days_flag"] and "payout_exact" in r]
+        wrong = [r for r in checked if r.get("payout_exact") == 0]
+        out["days_warning_precision"] = (sum(1 - r["payout_exact"] for r in flagged) / len(flagged)
+                                         if flagged else float("nan"))   # warned bills that were wrong
+        out["payout_errors_warned"] = (sum(r["days_flag"] for r in wrong) / len(wrong)
+                                       if wrong else float("nan"))        # wrong bills that were warned
     lat = sorted(r["latency_ms"] for r in ok if "latency_ms" in r)
     if lat:
         out["latency_p50_ms"] = statistics.median(lat)
@@ -199,7 +209,8 @@ def main() -> None:
                 "reasoning_effort": getattr(llm, "reasoning_effort", None),
                 "max_tokens": getattr(llm, "max_tokens", None),
                 "ocr_clean_steps": list(OCR_CLEAN_STEPS),
-                "prompt_sha": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:12]}
+                "prompt_sha": hashlib.sha256(SYSTEM_PROMPT.encode()).hexdigest()[:12],
+                "days_check": True}
 
     rows, failures, stopped = [], [], None
     if args.resume and (out / name).exists():
@@ -222,7 +233,9 @@ def main() -> None:
             pred = res.extraction.bill.model_dump(mode="json")
             row = score_bill(truth, pred, meta.get("sum_insured"))
             row.update(tokens=res.extraction.total_tokens, attempts=res.extraction.attempts,
-                       latency_ms=(time.perf_counter() - start) * 1000, ocr_pages=res.ocr_pages)
+                       latency_ms=(time.perf_counter() - start) * 1000, ocr_pages=res.ocr_pages,
+                       days_rechecked=int(res.extraction.days_rechecked),
+                       days_flag=int(bool(res.extraction.warnings)))
         except LLMUnavailableError as e:  # infrastructure (quota/network/key), not the bill's
             stopped = f"Stopped early at {jf.name} ({len(rows)} bills scored): {e}"  # fault: stop,
             print(f"\n{stopped}", flush=True)                                        # rerun later

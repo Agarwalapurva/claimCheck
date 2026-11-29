@@ -308,3 +308,14 @@ def test_eval_saves_to_the_right_file_even_with_failures(tmp_path, monkeypatch):
     ev.main()
     saved = sorted(p.name for p in (tmp_path / "eval" / "results").glob("*.json"))
     assert saved == ["pipeline_groq_bm25_t.json"]
+
+
+def test_days_warning_metrics():
+    rows = [{"truth_items": 1, "failed": 0, "matched": 1, "pred_items": 1, "latency_ms": 1, "tokens": 1, "attempts": 1,
+             "payout_expected": 100.0, "payout_got": g, "payout_abs_error": abs(g - 100), "payout_exact": int(g == 100),
+             "days_rechecked": rr, "days_flag": f}
+            for g, rr, f in [(100, 0, 0), (90, 1, 1), (100, 1, 0), (80, 0, 0)]]
+    s = summarise(rows)
+    assert s["days_reread_rate"] == 0.5 and s["days_warning_rate"] == 0.25
+    assert s["days_warning_precision"] == 1.0      # the one warned bill really was wrong
+    assert s["payout_errors_warned"] == 0.5        # 1 of the 2 wrong bills was warned

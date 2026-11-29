@@ -59,6 +59,8 @@ def main() -> None:
     for li in ex.bill.line_items:
         ref = f" ({li.reference_item})" if li.reference_item else ""
         print(f"{li.description[:42]:42s} {li.amount:10,.2f}  {li.payable_status.value}{ref}")
+    for w in ex.warnings:  # e.g. bed days don't match the stay: shown, never auto-corrected
+        print(f"\n  WARNING: {w}")
     if result.payout:
         print_payout(result.payout)
     print(f"\npages={result.pages} ocr_pages={result.ocr_pages} masked={result.pii_masked}")
