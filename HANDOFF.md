@@ -375,6 +375,14 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 - Eval fixes on 29 Nov: per-minute (TPM) 429s now wait the time Groq asks for; only long waits
   (daily quota) stop the run. Results-file name bug fixed (failure printing overwrote it).
 
+**Bed-days check (29 Nov):** room + ICU quantities must equal the stay (or +1); mismatch ->
+ONE re-read with specific feedback -> else keep first reading + warning (never auto-corrected).
+Dev 1–13 so far (daily quota hit, 7 pending): 0 re-reads, 0 warnings -> no harm on good bills;
+only difference vs the previous dev run is bill 13 (scan; LLM copied two item names differently,
+matcher labels changed, Rs 1,399) = run-to-run variance, not the check.
+**Next:** `python scripts/evaluate_pipeline.py --n 20 --tag dev_days --resume`, then held-out once:
+`python scripts/evaluate_pipeline.py --start 20 --n 30 --tag heldout_days` (does it catch bill 22?).
+
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section
 in the evaluation -> image clean-up before OCR (measure before/after on bills 21â€“50; count
