@@ -355,10 +355,25 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 - **Next for RAG:** tune on dev misses (e.g. a cross-encoder reranker, title boosting), then
   report held-out once; then step 5 (LLM explanation from retrieved clause + citation check).
 
-**To resume tomorrow (needs Groq quota; laptop must stay awake while it runs):**
-1. `python scripts/evaluate_pipeline.py --n 20 --tag dev_final --resume` (2 done, 18 pending)
-2. `python scripts/evaluate_pipeline.py --start 20 --n 30 --tag heldout_final` (+ `--resume` if it stops)
-3. Then: Task 3 explanation + quiz (owed), RAG tuning.
+**Final results on the ICU bill set (29 Nov), settings: category definitions + OCR grayscale+denoise**
+
+| | Dev 1–20 | **Held-out 21–50** |
+|---|---|---|
+| Bills extracted | 95% | **96.7%** |
+| Fully correct (all items, amounts, totals) | 90% | **90%** (digital 19/19, scanned 8/11) |
+| Amounts exact | 100% | 100% |
+| Non-payable F1 | 0.986 | **0.976** |
+| Payout exact to the paisa | 89.5% | **82.8%** (digital 94.7%, scanned 60%) |
+| Mean payout error | Rs 7.90 | **Rs 430** (Rs 114 without bill 22); 1.03% of total payout |
+| p50 latency | 18.0 s | 14.8 s |
+
+- Bill 22 (held-out, dated scan): "ICU Bed Charges 2 x 14,630" read as "1 x 29,260" (same amount,
+  so arithmetic checks pass) -> ICU per-day cap applied to 1 day -> Rs 9,269 under-estimate.
+  Verified exactly by re-computing. Idea (to evaluate on dev first): days check, room days +
+  ICU days must equal length of stay from the dates; flag/re-ask, never auto-correct.
+- Matcher misses generator typos ("Micsellaneous", "Phone Cahrges"): small over-estimates.
+- Eval fixes on 29 Nov: per-minute (TPM) 429s now wait the time Groq asks for; only long waits
+  (daily quota) stop the run. Results-file name bug fixed (failure printing overwrote it).
 
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section

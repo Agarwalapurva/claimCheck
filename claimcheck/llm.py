@@ -8,6 +8,7 @@ Why write our own instead of using LangChain?
 Every client returns an LLMResponse with the text plus usage numbers.
 """
 import os
+import re
 import time
 from dataclasses import dataclass
 from typing import Protocol
@@ -34,6 +35,26 @@ class LLMUnavailableError(RuntimeError):
 
 class LLMAuthError(LLMUnavailableError):
     """Bad or revoked API key."""
+
+
+MAX_ATTEMPTS = 6
+MAX_WAIT_S = 120  # rate-limit waits longer than this (daily quota) stop the run instead
+_TRY_AGAIN = re.compile(r"try again in (?:(\d+)m)?([\d.]+)s")
+
+
+def _wait_seconds(resp: httpx.Response, attempt: int) -> float:
+    """How long the provider asks us to wait: the retry-after header, else the
+    'Please try again in 1m19.2s' text in Groq's message, else exponential backoff."""
+    header = resp.headers.get("retry-after")
+    if header:
+        try:
+            return float(header)
+        except ValueError:
+            pass
+    m = _TRY_AGAIN.search(resp.text)
+    if m:
+        return 60 * int(m.group(1) or 0) + float(m.group(2))
+    return float(2 ** (attempt + 2))  # 4, 8, 16, 32, 64 s
 
 
 class LLMClient(Protocol):
@@ -63,18 +84,21 @@ class GroqClient:
     def complete_json(self, system: str, user: str) -> LLMResponse:
         start = time.perf_counter()
         resp = None
-        for attempt in range(4):  # retry on "too many requests", server hiccups and network blips
+        last = MAX_ATTEMPTS - 1
+        for attempt in range(MAX_ATTEMPTS):  # retry on rate limits, server hiccups, network blips
             try:
                 resp = self._post(system, user)
             except httpx.TransportError as e:  # DNS failure, connection refused, timeout...
-                if attempt == 3:
+                if attempt == last:
                     raise LLMUnavailableError(f"Cannot reach Groq: {e}") from e
                 time.sleep(2 ** (attempt + 1))
                 continue
-            if resp.status_code not in (429, 500, 502, 503) or attempt == 3:
+            if resp.status_code not in (429, 500, 502, 503) or attempt == last:
                 break
-            wait = float(resp.headers.get("retry-after", 2 ** (attempt + 1)))
-            time.sleep(min(wait, 60))
+            wait = _wait_seconds(resp, attempt)
+            if resp.status_code == 429 and wait > MAX_WAIT_S:
+                break  # e.g. the daily quota: waiting minutes per bill is pointless, so stop
+            time.sleep(wait + 1)  # per-minute limit: clears in seconds, so wait and carry on
         latency_ms = (time.perf_counter() - start) * 1000
         if resp.status_code in (401, 403):
             raise LLMAuthError(f"Groq rejected the API key ({resp.status_code}). Update GROQ_API_KEY in .env.")

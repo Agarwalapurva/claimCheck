@@ -251,8 +251,8 @@ def main() -> None:
                                        "scanned": [r for r in rows if r["scanned"]]})
     if failures:
         print("\n  Failures:")
-        for name, err in failures:
-            print(f"   - {name}: {err}")
+        for bill_name, err in failures:
+            print(f"   - {bill_name}: {err}")
 
     scored = {r["file"] for r in rows}
     pending = [f.name for f in files if f.name not in scored]  # infrastructure errors, not failures

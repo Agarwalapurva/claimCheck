@@ -250,3 +250,61 @@ def test_eval_resume_refuses_if_settings_changed(tmp_path, monkeypatch):
     monkeypatch.setattr(_sys, "argv", ["x", "--n", "1", "--no-embed", "--data", str(data), "--tag", "t", "--resume"])
     with pytest.raises(SystemExit, match="settings changed"):
         ev.main()
+
+
+class SequenceGroq(GroqClient):
+    """Returns canned responses in order (no network)."""
+    def __init__(self, responses):
+        super().__init__(api_key="test")
+        self.responses = list(responses)
+
+    def _post(self, system, user):
+        return self.responses.pop(0)
+
+
+OK_REPLY = httpx.Response(200, json={"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}],
+                                     "usage": {}})
+
+
+def test_per_minute_limit_waits_the_time_groq_asks_for_then_continues(monkeypatch):
+    slept = []
+    monkeypatch.setattr("claimcheck.llm.time.sleep", slept.append)
+    tpm = httpx.Response(429, text='{"error":{"message":"... tokens per minute (TPM) ... Please try again in 19.1625s."}}')
+    out = SequenceGroq([tpm, OK_REPLY]).complete_json("s", "u")
+    assert out.text == "{}"
+    assert slept == [pytest.approx(20.1625)]           # Groq's own wait + 1 s, not a blind 2 s
+
+
+def test_daily_limit_stops_at_once_instead_of_waiting(monkeypatch):
+    slept = []
+    monkeypatch.setattr("claimcheck.llm.time.sleep", slept.append)
+    tpd = httpx.Response(429, text='{"error":{"message":"... tokens per day (TPD) ... Please try again in 16m24.5s."}}')
+    with pytest.raises(LLMUnavailableError):
+        SequenceGroq([tpd]).complete_json("s", "u")
+    assert slept == []                                  # 16 minutes per bill would be pointless
+
+
+def test_eval_saves_to_the_right_file_even_with_failures(tmp_path, monkeypatch):
+    """Regression: printing failures once overwrote the results file name."""
+    import json as _json
+    import sys as _sys
+    from types import SimpleNamespace
+
+    import scripts.evaluate_pipeline as ev
+    data = tmp_path / "data"
+    data.mkdir()
+    Faker.seed(1)
+    b = make_bill(1, random.Random(1), Faker("en_IN"), NONPAY)
+    (data / "bill_0001.json").write_text(_json.dumps({**b.model_dump(mode="json"), "_meta": {
+        "layout": "simple", "scanned": False, "sum_insured": 300000}}))
+
+    def failing(pdf, llm, matcher):
+        raise ValueError("bad bill")
+
+    monkeypatch.setattr(ev, "run_pipeline", failing)
+    monkeypatch.setattr(ev, "get_client", lambda provider: SimpleNamespace(model="fake"))
+    monkeypatch.setattr(ev, "ROOT", tmp_path)
+    monkeypatch.setattr(_sys, "argv", ["x", "--n", "1", "--no-embed", "--data", str(data), "--tag", "t"])
+    ev.main()
+    saved = sorted(p.name for p in (tmp_path / "eval" / "results").glob("*.json"))
+    assert saved == ["pipeline_groq_bm25_t.json"]
