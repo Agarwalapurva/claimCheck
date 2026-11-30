@@ -313,11 +313,11 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 - Sub-limits, cumulative bonus, pre/post-hospitalisation not in v1.
 
 **ICU + payout eval task (28 Nov), new synthetic set (ICU days, `_meta.sum_insured`):**
-- Dev 1–20 before prompt fix: 100% extracted, 95% fully correct, payout exact 80%, mean error
+- Dev 1â€“20 before prompt fix: 100% extracted, 95% fully correct, payout exact 80%, mean error
   Rs 44 (0.1%), max Rs 515. All payout errors = IV fluids ("NS 500ML IVF") read as consumable,
   losing the medicines exemption. Fix: prompt now defines every category.
-- Dev 1–10 after fix: payout exact 9/9 extracted bills. Run stopped at bill 11 (Groq daily
-  token limit 200k). **Still to run: dev 11–20, then held-out 21–50** (`--start 10 --n 10`,
+- Dev 1â€“10 after fix: payout exact 9/9 extracted bills. Run stopped at bill 11 (Groq daily
+  token limit 200k). **Still to run: dev 11â€“20, then held-out 21â€“50** (`--start 10 --n 10`,
   `--start 20 --n 30`).
 - Bill 5 fails repeatably: LLM drops "Dietician Charges (Sterile)" (generator suffix quirk);
   validation correctly rejects. Fix the generator quirk as its own task, not the prompt.
@@ -334,7 +334,7 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 - Caveat: synthetic scans (150 dpi, <=1.5 deg, blur, noise, JPEG). Real phone photos (perspective,
   shadows) need real bills to evaluate.
 - Eval `--resume`: quota/network stops leave bills `pending`; resume refuses if settings changed.
-- **Next (needs Groq quota): full dev 1–20 then held-out 21–50 LLM runs with final settings**
+- **Next (needs Groq quota): full dev 1â€“20 then held-out 21â€“50 LLM runs with final settings**
   (OCR change means earlier dev numbers on this bill set are not comparable for scans).
 
 **RAG retrieval, steps 1-4 (28 Nov), no LLM tokens:**
@@ -357,7 +357,7 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 
 **Final results on the ICU bill set (29 Nov), settings: category definitions + OCR grayscale+denoise**
 
-| | Dev 1–20 | **Held-out 21–50** |
+| | Dev 1â€“20 | **Held-out 21â€“50** |
 |---|---|---|
 | Bills extracted | 95% | **96.7%** |
 | Fully correct (all items, amounts, totals) | 90% | **90%** (digital 19/19, scanned 8/11) |
@@ -377,7 +377,7 @@ Payout interpretations **confirmed by the owner** (also in the `payout.py` docst
 
 **Bed-days check (29 Nov):** room + ICU quantities must equal the stay (or +1); mismatch ->
 ONE re-read with specific feedback -> else keep first reading + warning (never auto-corrected).
-Dev 1–13 so far (daily quota hit, 7 pending): 0 re-reads, 0 warnings -> no harm on good bills;
+Dev 1â€“13 so far (daily quota hit, 7 pending): 0 re-reads, 0 warnings -> no harm on good bills;
 only difference vs the previous dev run is bill 13 (scan; LLM copied two item names differently,
 matcher labels changed, Rs 1,399) = run-to-run variance, not the check.
 **Next:** `python scripts/evaluate_pipeline.py --n 20 --tag dev_days --resume`, then held-out once:
@@ -392,11 +392,23 @@ matcher labels changed, Rs 1,399) = run-to-run variance, not the check.
 - Remaining dev misses are vocabulary gaps the reranker cannot fix (it only re-orders what was
   retrieved): "before I was admitted" vs "pre-hospitalisation", "phone" vs "telephone".
 
-**Bed-days check result (30 Nov):** dev 1–20: 0 re-reads, 0 warnings. Held-out 21–50: 1 re-read +
+**Bed-days check result (30 Nov):** dev 1â€“20: 0 re-reads, 0 warnings. Held-out 21â€“50: 1 re-read +
 1 warning = **bill 22** (the Rs 9,269 ICU day-count misread; the re-read did not fix it, so it is kept
 as read and flagged). Warning precision 1/1; 0 false alarms on 47 correctly-paid bills; flags 1 of 5
 wrong bills but 74% of the held-out rupee error (9,269 of 12,459). Payout numbers unchanged (the check
 never edits numbers). Remaining errors: missed lines on scans and matcher typos.
+
+**RAG step 5 (30 Nov): explanations with verified quotes** (`claimcheck/explain.py`).
+- Dev 1â€“20 answer-key bills, 132 deductions: retrieval@3 1.000; cited correct 0.917, wrong
+  clause 0.068, not found 0.015; 75.6k tokens. Wrong clauses: room/ICU caps cited to 4.1 Note.
+- Fix (built, tested, NOT yet re-evaluated): for rule deductions the quote must contain the
+  rule's own numbers/words from the policy YAML (room 2% + 5000, ICU 5% + 10000, co-pay 5%,
+  ambulance 2000, "proportion", "sum insured"). Verified: every correct clause can pass; 4.1
+  Note fails the room/ICU requirement.
+- **Next (needs ~75k + ~115k tokens, two days):** `python scripts/evaluate_explanations.py --n 20 --tag support`,
+  then held-out once: `python scripts/evaluate_explanations.py --start 20 --n 30 --tag support`.
+- Always read/write text files with `encoding="utf-8"` (Windows default cp1252 corrupted
+  HANDOFF.md once and crashed one eval save).
 
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section
