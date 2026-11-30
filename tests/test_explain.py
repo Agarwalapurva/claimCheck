@@ -44,7 +44,7 @@ GOOD = {"explanations": [
      "explanation": "Gloves are on the list of items this policy does not pay for."},
     {"id": 2, "clause_id": "4.1", "quote": "up to 2% of the sum insured subject to maximum of Rs.5000/-, per day",
      "explanation": "Room, boarding and nursing are paid up to Rs 1,000.00 per day for your sum insured."},
-    {"id": 3, "clause_id": "4.1 Note", "quote": "with the exception of cost of medicines",
+    {"id": 3, "clause_id": "4.1 Note", "quote": "shall be effected in the same proportion as the admissible rate per day",
      "explanation": "Your room cost more than allowed, so other charges are paid in the same proportion."},
     {"id": 4, "clause_id": "9.5", "quote": "subject to a Co-Payment of 5%",
      "explanation": "You pay 5% of every claim yourself."}]}
@@ -103,3 +103,28 @@ def test_number_check_allows_facts_quote_and_clause_id(case):
     assert invented_numbers("Under clause 9.5 you pay 5%, which is Rs 75.00 here.", d,
                             "subject to a Co-Payment of 5%", "9.5") == set()
     assert invented_numbers("You pay 10%.", d, "subject to a Co-Payment of 5%", "9.5") == {D("10")}
+
+
+def test_real_quote_that_does_not_state_the_rule_is_rejected(case):
+    """The dev failure: room cap cited to 4.1 Note. The quote is genuine but has no 2% / 5000."""
+    bad = json.loads(json.dumps(GOOD))
+    bad["explanations"][1].update(clause_id="4.1 Note",
+                                  quote="In case of admission to a room at rates exceeding the aforesaid limits")
+    llm = FakeLLM([json.dumps(bad), json.dumps({"explanations": [GOOD["explanations"][1]]})])
+    out = explainer(llm).explain(*case)
+    assert any("does not state the rule" in p for p in out[1].first_try_issues)
+    assert out[1].source == "llm" and out[1].citation.clause_id == "4.1"     # fixed on the retry
+    assert '"quote_must_contain": ["2%", "5000"]' in llm.prompts[0]          # requirement given up front
+
+
+def test_required_terms_come_from_the_policy_file(case):
+    import copy
+    from claimcheck.explain import missing_support, must_quote
+    from claimcheck.payout import load_policy
+    policy = copy.deepcopy(load_policy())
+    assert must_quote("Room rent above limit", policy) == ["2%", "5000"]
+    policy["room_rent"]["max_per_day"] = 6000
+    assert must_quote("Room rent above limit", policy) == ["2%", "6000"]
+    assert missing_support("up to 2% ... maximum of Rs.5000/-, per day", ["2%", "5000"]) == []
+    assert missing_support("ICU up to 5% subject to maximum of Rs.10,000/-", ["5%", "10000"]) == []
+    assert missing_support("exceeding the aforesaid limits", ["2%", "5000"]) == ["2%", "5000"]

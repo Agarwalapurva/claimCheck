@@ -9,7 +9,10 @@
   4. Nothing the LLM says is trusted:
        * the quote must appear in that clause (claimcheck/citations.py), and the clause must
          be one of those offered for that deduction;
-       * the explanation may not contain any number that is not in the facts or the quote.
+       * the explanation may not contain any number that is not in the facts or the quote;
+       * for a rule deduction the quote must STATE that rule: its numbers from the policy YAML
+         (room cap: 2% and 5000) or key word ("proportion"). A real quote from a nearby clause
+         that does not state the rule (e.g. 4.1 Note for the room cap) is rejected.
      Failures get one retry with feedback; then a plain template sentence and
      "Not found in policy wording" are shown instead.
   5. No LLM (or no quota)? Template sentences for everything, still correct, just plainer.
@@ -22,7 +25,7 @@ from decimal import Decimal
 from claimcheck.citations import NOT_FOUND, CitationCheck, check_citation
 from claimcheck.clauses import Clause
 from claimcheck.llm import LLMClient, LLMResponse, LLMUnavailableError
-from claimcheck.payout import PayoutResult
+from claimcheck.payout import PayoutResult, load_policy
 from claimcheck.policy_search import ClauseSearcher
 from claimcheck.schemas import Bill
 
@@ -46,6 +49,7 @@ Use ONLY the policy clauses given with each deduction. Return ONLY JSON:
   "explanation": "<one or two short plain-English sentences>"}]}
 Rules:
 - One entry per deduction id. Pick the clause that actually states the rule or lists the item.
+- If a deduction has "quote_must_contain", your quote must include those numbers or words.
 - The quote must be copied word for word from the chosen clause, not paraphrased.
 - In the explanation use only numbers that appear in that deduction's facts or in your quote.
 - Do not give advice, guess, or mention anything the clauses do not say."""
@@ -60,6 +64,7 @@ class Deduction:
     facts: dict               # numbers/words from the payout engine the LLM may use
     query: str                # search question built by code
     reference_item: str | None = None
+    must_quote: list[str] = field(default_factory=list)   # numbers/words the quote must contain
 
 
 @dataclass
@@ -80,8 +85,36 @@ def rupees(x: Decimal) -> str:
     return f"Rs {x:,.2f}"
 
 
-def collect_deductions(bill: Bill, payout: PayoutResult) -> list[Deduction]:
+def must_quote(kind: str, policy: dict) -> list[str]:
+    """What a quote must contain to actually state the rule behind this deduction.
+    Numbers come from the policy YAML, never from code."""
+    room, icu = policy["room_rent"], policy["icu"]
+    return {
+        "Room rent above limit": [f"{room['pct_of_sum_insured']}%", str(room["max_per_day"])],
+        "ICU above limit": [f"{icu['pct_of_sum_insured']}%", str(icu["max_per_day"])],
+        "Co-payment": [f"{policy['co_payment_pct']}%"],
+        "Ambulance above limit": [str(policy["ambulance"]["max_per_hospitalisation"])],
+        "Proportionate deduction": ["proportion"],
+        "Above sum insured": ["sum insured"],
+    }.get(kind, [])
+
+
+def missing_support(quote: str, required: list[str]) -> list[str]:
+    """Required terms absent from the quote. Numbers compare by value ('Rs.5000/-' has 5000,
+    '10,000' has 10000); words compare case-insensitively."""
+    have_numbers, low = _numbers(quote), quote.lower()
+    missing = []
+    for term in required:
+        nums = _numbers(term)
+        ok = nums <= have_numbers if nums else term.lower() in low
+        if not ok:
+            missing.append(term)
+    return missing
+
+
+def collect_deductions(bill: Bill, payout: PayoutResult, policy: dict | None = None) -> list[Deduction]:
     """One deduction per non-payable line, one per rule group (room cap, co-pay, ...)."""
+    policy = policy or load_policy()
     out: list[Deduction] = []
     groups: dict[str, Decimal] = {}
     for li, it in zip(bill.line_items, payout.items):
@@ -107,7 +140,8 @@ def collect_deductions(bill: Bill, payout: PayoutResult) -> list[Deduction]:
             facts["share_paid"] = f"{payout.proportion_ratio:.2%}"
         elif g == "Above sum insured":
             facts["sum_insured"] = rupees(payout.sum_insured)
-        out.append(Deduction(len(out) + 1, g, g, amount, facts, RULE_QUERIES.get(g, g)))
+        out.append(Deduction(len(out) + 1, g, g, amount, facts, RULE_QUERIES.get(g, g),
+                             must_quote=must_quote(g, policy)))
     return out
 
 
@@ -144,8 +178,10 @@ def invented_numbers(explanation: str, d: Deduction, quote: str, clause_id: str 
 
 
 class Explainer:
-    def __init__(self, clauses: list[Clause], searcher: ClauseSearcher, llm: LLMClient | None = None):
+    def __init__(self, clauses: list[Clause], searcher: ClauseSearcher, llm: LLMClient | None = None,
+                 policy: dict | None = None):
         self.by_id = {c.id: c for c in clauses}
+        self.policy = policy or load_policy()
         self.searcher, self.llm = searcher, llm
         self.calls: list[LLMResponse] = []
 
@@ -153,7 +189,7 @@ class Explainer:
         return [h.clause for h in self.searcher.search(d.query, k=OFFERED)]
 
     def explain(self, bill: Bill, payout: PayoutResult) -> list[Explanation]:
-        deductions = collect_deductions(bill, payout)
+        deductions = collect_deductions(bill, payout, self.policy)
         offered = {d.id: self.offer(d) for d in deductions}
         results = {d.id: Explanation(d, template(d), None, "template", [c.id for c in offered[d.id]])
                    for d in deductions}
@@ -186,6 +222,7 @@ class Explainer:
 
     def _ask(self, todo: list[Deduction], offered: dict, feedback: dict) -> dict[int, dict]:
         payload = [{"id": d.id, "deduction": d.kind, "item": d.item, "facts": d.facts,
+                    **({"quote_must_contain": d.must_quote} if d.must_quote else {}),
                     **({"previous_answer_problem": feedback[d.id]} if d.id in feedback else {}),
                     "clauses": [{"clause_id": c.id, "title": c.title, "text": c.text[:CLAUSE_CHARS]}
                                 for c in offered[d.id]]} for d in todo]
@@ -204,6 +241,9 @@ class Explainer:
         citation = check_citation(self.by_id, cid, quote)
         if not citation.ok:
             problems.append(citation.reason)
+        lacking = missing_support(quote, d.must_quote)
+        if lacking:
+            problems.append(f"quote does not state the rule; it must contain {lacking}")
         extra = invented_numbers(text, d, quote, cid)
         if extra:
             problems.append(f"numbers not in the facts or quote: {sorted(str(x) for x in extra)}")
