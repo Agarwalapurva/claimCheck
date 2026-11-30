@@ -4,7 +4,8 @@ A citation passes only when
   1. the clause ID exists in the parsed wording, and
   2. the quoted words appear, in order, inside THAT clause (after normalising case,
      whitespace, quote marks and dashes; nothing else is forgiven), and
-  3. the quote is long enough to mean something (>= MIN_WORDS words; "the" is not a citation).
+  3. the quote is long enough to mean something (>= MIN_WORDS words; "the" is not a citation),
+     unless it is the WHOLE clause (an Annexure item such as "GLOVES" is one word).
 Otherwise the report must say NOT_FOUND instead of showing the citation. This is the
 same rule as for numbers: the system never invents what the source does not say.
 """
@@ -41,7 +42,8 @@ def check_citation(clauses: dict[str, Clause] | list[Clause], clause_id: str, qu
     if clause is None:
         return CitationCheck(False, clause_id, quote, f"no clause {clause_id!r} in the wording")
     q = normalise(quote)
-    if len(q.split()) < MIN_WORDS:
+    whole = q in (normalise(clause.text), normalise(clause.title))
+    if len(q.split()) < MIN_WORDS and not whole:
         return CitationCheck(False, clause_id, quote, f"quote shorter than {MIN_WORDS} words")
     if q not in normalise(f"{clause.title} {clause.text}"):
         return CitationCheck(False, clause_id, quote, f"quote does not appear in clause {clause_id}")
