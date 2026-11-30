@@ -392,6 +392,12 @@ matcher labels changed, Rs 1,399) = run-to-run variance, not the check.
 - Remaining dev misses are vocabulary gaps the reranker cannot fix (it only re-orders what was
   retrieved): "before I was admitted" vs "pre-hospitalisation", "phone" vs "telephone".
 
+**Bed-days check result (30 Nov):** dev 1–20: 0 re-reads, 0 warnings. Held-out 21–50: 1 re-read +
+1 warning = **bill 22** (the Rs 9,269 ICU day-count misread; the re-read did not fix it, so it is kept
+as read and flagged). Warning precision 1/1; 0 false alarms on 47 correctly-paid bills; flags 1 of 5
+wrong bills but 74% of the held-out rupee error (9,269 of 12,459). Payout numbers unchanged (the check
+never edits numbers). Remaining errors: missed lines on scans and matcher typos.
+
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section
 in the evaluation -> image clean-up before OCR (measure before/after on bills 21â€“50; count
