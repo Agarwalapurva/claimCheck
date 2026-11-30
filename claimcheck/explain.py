@@ -75,6 +75,7 @@ class Explanation:
     source: str                         # "llm" or "template"
     offered: list[str] = field(default_factory=list)   # clause ids offered (for evaluation)
     first_try_issues: list[str] = field(default_factory=list)
+    last_issues: list[str] = field(default_factory=list)   # why it ended as a template (if it did)
 
     @property
     def cited(self) -> str:
@@ -209,6 +210,7 @@ class Explainer:
                 problems, citation, text = self._check(d, replies.get(d.id), offered[d.id])
                 if attempt == 1:
                     results[d.id].first_try_issues = problems
+                results[d.id].last_issues = problems
                 if problems:
                     failed.append(d)
                     feedback[d.id] = "; ".join(problems)

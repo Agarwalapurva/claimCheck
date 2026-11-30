@@ -97,7 +97,9 @@ def main() -> None:
                          "cited_wrong": ok and e.citation.clause_id not in gold,
                          "not_found": not ok, "llm": e.source == "llm",
                          "first_try_pass": e.source == "llm" and not e.first_try_issues,
-                         "cited": e.cited, "text": e.text})
+                         "cited": e.cited, "text": e.text,
+                         "first_try_issues": e.first_try_issues,
+                         "last_issues": e.last_issues if e.source == "template" else []})
         print(f"{jf.name}: {len(explanations)} deductions", flush=True)
 
     scored = [r for r in rows if r["has_gold"]]
@@ -118,6 +120,9 @@ def main() -> None:
               f" {r['cited_wrong']:7.3f} {r['not_found']:9.3f} {r['first_try_pass']:8.3f}")
     tokens = sum(c.input_tokens + c.output_tokens for c in explainer.calls)
     print(f"\n  LLM calls {len(explainer.calls)}, tokens {tokens}, time {time.perf_counter() - start:.0f} s")
+    reasons = Counter(i.split(":")[0].split(";")[0][:60] for r in scored if r["not_found"] for i in r["last_issues"])
+    for reason, n in reasons.most_common(5):
+        print(f"   not-found reason x{n}: {reason}")
     wrong = [r for r in scored if r["cited_wrong"]][:8]
     for r in wrong:
         print(f"   wrong clause: {r['bill']} {r['kind']} / {r['item']!r} -> {r['cited'][:90]}")

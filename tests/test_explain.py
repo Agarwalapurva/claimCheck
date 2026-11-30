@@ -128,3 +128,11 @@ def test_required_terms_come_from_the_policy_file(case):
     assert missing_support("up to 2% ... maximum of Rs.5000/-, per day", ["2%", "5000"]) == []
     assert missing_support("ICU up to 5% subject to maximum of Rs.10,000/-", ["5%", "10000"]) == []
     assert missing_support("exceeding the aforesaid limits", ["2%", "5000"]) == ["2%", "5000"]
+
+
+def test_template_fallback_records_why(case):
+    bad = json.loads(json.dumps(GOOD))
+    bad["explanations"][1]["explanation"] = "Rooms are paid up to Rs 7,000 per day."
+    out = explainer(FakeLLM([json.dumps(bad), json.dumps({"explanations": [bad["explanations"][1]]})])).explain(*case)
+    assert out[1].source == "template" and any("numbers not in the facts" in i for i in out[1].last_issues)
+    assert out[0].last_issues == []

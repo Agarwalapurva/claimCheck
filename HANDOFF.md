@@ -407,6 +407,11 @@ never edits numbers). Remaining errors: missed lines on scans and matcher typos.
   Note fails the room/ICU requirement.
 - **Next (needs ~75k + ~115k tokens, two days):** `python scripts/evaluate_explanations.py --n 20 --tag support`,
   then held-out once: `python scripts/evaluate_explanations.py --start 20 --n 30 --tag support`.
+- **With the support check, dev bills 1–9 (quota stop at bill 10):** 63 deductions, cited correct
+  0.937, wrong clause 0.016 (was 0.068; room-cap wrong clauses 35% -> 0%), not found 0.048
+  (room cap 3/9 now end as "Not found": safe but not useful). Fallback reasons were not logged in
+  that run; now recorded (`last_issues`). Hypothesis to test: explanations mention numbers not in
+  the facts (e.g. number of days). Resume: re-run `--n 20 --tag support2` (no resume for this script).
 - Always read/write text files with `encoding="utf-8"` (Windows default cp1252 corrupted
   HANDOFF.md once and crashed one eval save).
 
