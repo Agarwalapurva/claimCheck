@@ -412,6 +412,13 @@ never edits numbers). Remaining errors: missed lines on scans and matcher typos.
   (room cap 3/9 now end as "Not found": safe but not useful). Fallback reasons were not logged in
   that run; now recorded (`last_issues`). Hypothesis to test: explanations mention numbers not in
   the facts (e.g. number of days). Resume: re-run `--n 20 --tag support2` (no resume for this script).
+- **Dev 1–20 re-run (2 Dec), with reasons logged:** cited correct 0.932, wrong clause 0.008, not found
+  0.061; room cap 8/17 not found. Cause (not days, as guessed): quotes differing only in punctuation
+  ("Rs.5000/- per day." vs "Rs.5000/-, per day") and non-breaking hyphens ("Co‑Payment").
+- **Citation rule changed (owner approved):** words and numbers must match in order, on word
+  boundaries; punctuation, spacing and hyphen styles are ignored. Changed/added/reordered words or
+  digits still fail (tests). Verified the real rejected quote now passes and a 5000->6000 edit fails.
+- **Next:** dev re-run `python scripts/evaluate_explanations.py --n 20 --tag support3`, then held-out once.
 - Always read/write text files with `encoding="utf-8"` (Windows default cp1252 corrupted
   HANDOFF.md once and crashed one eval save).
 

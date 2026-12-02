@@ -242,7 +242,7 @@ class Explainer:
             problems.append(f"clause {cid!r} was not one of the offered clauses")
         citation = check_citation(self.by_id, cid, quote)
         if not citation.ok:
-            problems.append(citation.reason)
+            problems.append(f"{citation.reason}: {quote[:160]!r}")   # keep the rejected quote
         lacking = missing_support(quote, d.must_quote)
         if lacking:
             problems.append(f"quote does not state the rule; it must contain {lacking}")

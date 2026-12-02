@@ -1,5 +1,8 @@
 """Clause splitting, clause search and citation checks on a small MADE-UP policy text
 (the real wording stays in data/private/ and is never committed)."""
+import pytest
+
+from claimcheck.clauses import Clause
 from claimcheck.citations import NOT_FOUND, check_citation
 from claimcheck.clauses import split_clauses
 from claimcheck.policy_search import ClauseSearcher
@@ -115,3 +118,30 @@ def test_reranker_reorders_the_top_candidates():
     assert plain.search(query, k=1)[0].clause.id == "3.1"                 # the definition wins on words
     assert reranked.search(query, k=1)[0].clause.id == "4.1"              # the reranker prefers the limit
     assert {h.clause.id for h in reranked.search(query, k=3)} <= {c.id for c in clauses()}
+
+
+ROOM_CLAUSE = {"4.1": Clause("4.1", "Hospitalization", "a. Room Rent, Boarding, Nursing Expenses up to 2% of the "
+                                                       "sum insured subject to maximum of Rs.5000/-, per day. "
+                                                       "b. ICU up to 5% subject to maximum of Rs.10,000/- per day")}
+
+
+@pytest.mark.parametrize("quote", [
+    "subject to maximum of Rs.5000/- per day.",          # the real dev failure: comma dropped, full stop added
+    "maximum of Rs. 5000 /-, per day",                    # spacing
+    "Nursing\u2011Expenses up to 2%",                     # non-breaking hyphen instead of comma/space
+    "maximum of Rs.10000/- per day",                      # 10,000 written without the comma
+])
+def test_punctuation_and_hyphen_style_are_forgiven(quote):
+    assert check_citation(ROOM_CLAUSE, "4.1", quote).ok
+
+
+@pytest.mark.parametrize("quote", [
+    "subject to maximum of Rs.6000/-, per day",           # digit changed
+    "up to 3% of the sum insured",                         # number changed
+    "subject to minimum of Rs.5000/-, per day",           # word changed
+    "of the insured sum up to 2%",                         # words reordered
+    "maximum of Rs.500/-, per day",                        # 500 is not 5000 (word boundary)
+    "subject to maximum of Rs.5000/-, per day for all",   # words added
+])
+def test_changed_words_or_numbers_still_fail(quote):
+    assert not check_citation(ROOM_CLAUSE, "4.1", quote).ok
