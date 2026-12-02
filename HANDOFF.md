@@ -433,6 +433,17 @@ never edits numbers). Remaining errors: missed lines on scans and matcher typos.
 - Always read/write text files with `encoding="utf-8"` (Windows default cp1252 corrupted
   HANDOFF.md once and crashed one eval save).
 
+**SDE track, Task A: HTTP API (3 Dec)** — `claimcheck/api.py`, `claims.py`, `report.py`.
+- `POST /claims` (file + sum_insured -> 202 claim_id), `GET /claims/{id}`, `GET /claims/{id}/report`,
+  `GET /health`. Run: `uvicorn claimcheck.api:app` (docs at /docs).
+- Uploads streamed with a 10 MB cap, saved under a random name, deleted after processing (also
+  on failure). Report has no patient name or bill text. Errors shown as plain messages.
+- Store is an interface (`InMemoryStore` now); processing via FastAPI BackgroundTasks now.
+- Live run: server started, upload accepted (202), claim failed cleanly with "service unavailable"
+  (daily quota), upload deleted. Success path covered by an end-to-end test (fake LLM only).
+- **Next: Task B** = PostgreSQL store + separate worker using `SELECT ... FOR UPDATE SKIP LOCKED`
+  (owner chose Postgres-as-queue over Redis/RQ); then Task C Docker Compose, Task D GitHub Actions.
+
 Agreed order of next tasks (one at a time, plan first): ~~road ambulance~~ (done) -> ICU category
 (consider an `ambulance` category at the same time) + payout section
 in the evaluation -> image clean-up before OCR (measure before/after on bills 21–50; count
