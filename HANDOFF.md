@@ -419,6 +419,17 @@ never edits numbers). Remaining errors: missed lines on scans and matcher typos.
   boundaries; punctuation, spacing and hyphen styles are ignored. Changed/added/reordered words or
   digits still fail (tests). Verified the real rejected quote now passes and a 5000->6000 edit fails.
 - **Next:** dev re-run `python scripts/evaluate_explanations.py --n 20 --tag support3`, then held-out once.
+- **Final explanation results (3 Dec), answer-key bills:**
+
+  | | Right clause + verified quote | Wrong clause | Not found | First-try pass |
+  |---|---|---|---|---|
+  | Dev 1–20 (132 deductions) | 98.5% | 0.8% | 0.8% | 96.2% |
+  | **Held-out 21–40 (132 deductions)** | **98.5%** | 1.5% | **0%** | 96.2% |
+
+  Retrieval@3 1.000 on both. Held-out "wrong" = 2 near-misses citing a related non-payable entry
+  ("LS Belt" -> BELTS/BRACES instead of LUMBO SACRAL BELT; hair removal cream -> CREAMS POWDERS
+  LOTIONS), scored strictly as wrong. ~3.2k tokens per bill. Bills 41–50 not run (daily quota);
+  optional: `python scripts/evaluate_explanations.py --start 40 --n 10 --tag final_b` and pool.
 - Always read/write text files with `encoding="utf-8"` (Windows default cp1252 corrupted
   HANDOFF.md once and crashed one eval save).
 
